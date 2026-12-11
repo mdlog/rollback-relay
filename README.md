@@ -29,18 +29,39 @@ then exits QEMU through the test-exit device.
 stand-in; `target/qnx/aa.build` is the QNX 8.0 SDP target recipe for the same
 slot image source (the SDP is not installed on this machine).
 
+## Slot selector (S2)
+
+`boot/uboot/boot.cmd` is the U-Boot A/B selector: it loads `slot.cfg` from the
+boot partition, imports it into the U-Boot environment and prints
+`Booting slot A` or `Booting slot B` before loading QNX from that slot's
+partition. `slot_b_ok=1` selects B; anything else (or a missing `slot.cfg`)
+stays on A. The slot never comes from a U-Boot variable that was not read
+from disk, nor from the QEMU command line.
+
+The QEMU-side fixture (`boot/stage1.S`) implements the same rule, so the whole
+chain is testable locally: `test/slot-selector` boots a persistent disk, flips
+`slot_b_ok` on the disk between reboots, and asserts the banner flips with it
+while the QEMU argv stays identical.
+
 ## Commands
 
 ```sh
 npm install
-npx vitest run test/boot     # acceptance: boot QEMU, assert the serial log
+npx vitest run test/boot           # boot baseline
+npx vitest run test/slot-selector  # acceptance: A/B selector gate
 ```
 
 Scripts:
 
-- `scripts/smoke_boot.sh <serial.log> <slot_b_ok>` - build the disk, boot QEMU,
-  wait for `relayd: ready`, assert `Booting slot A|B` and `relayd: ready`.
+- `scripts/smoke_boot.sh <serial.log> <slot_b_ok>` - build (or reuse) the disk,
+  boot QEMU, wait for `relayd: ready`, assert `Booting slot A|B` and
+  `relayd: ready`. With `ROLLBACK_RELAY_REBUILD_DISK=0` it reboots an existing
+  disk image after rewriting `slot.cfg` in place.
 - `scripts/build_boot_disk.sh <out.img> [slot_b_ok]` - assemble the boot disk.
+- `scripts/set_slot_cfg.sh <disk.img> <slot_b_ok>` - rewrite `slot.cfg` (LBA 1)
+  on an existing disk, as an A/B update does on a device.
 - `scripts/build_slot_image.sh <out.bin>` - build one slot image.
+- `scripts/build_uboot_selector.sh <out.img>` - compile `boot/uboot/boot.cmd`
+  to a U-Boot script image with `mkimage`.
 
 Requirements: `qemu-system-x86_64`, `gcc`, `as`, `ld`, `python3`, Node 20+.

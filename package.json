@@ -7,8 +7,10 @@
   "scripts": {
     "boot": "bash scripts/smoke_boot.sh",
     "build:boot": "bash scripts/build_boot_disk.sh",
+    "build:selector": "bash scripts/build_uboot_selector.sh",
     "test": "vitest run",
-    "test:boot": "vitest run test/boot"
+    "test:boot": "vitest run test/boot",
+    "test:selector": "vitest run test/slot-selector"
   },
   "devDependencies": {
     "typescript": "^5.6.3",

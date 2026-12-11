@@ -8,6 +8,11 @@
 #
 # Usage: scripts/smoke_boot.sh <serial.log> <slot_b_ok>
 # Exit:  0 when the serial log shows 'Booting slot A' and 'relayd: ready'
+#
+# The disk is persistent across boots: set ROLLBACK_RELAY_REBUILD_DISK=0 with
+# ROLLBACK_RELAY_DISK pointing at an existing image to reboot the same disk.
+# In that mode slot.cfg is rewritten on the disk (scripts/set_slot_cfg.sh)
+# before booting, which is exactly what an A/B update does on a real device.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -16,13 +21,16 @@ SLOT_B_OK="${2:-0}"
 DISK="${ROLLBACK_RELAY_DISK:-$ROOT/build/boot-disk.img}"
 QEMU="${QEMU_SYSTEM_X86_64:-qemu-system-x86_64}"
 BOOT_TIMEOUT="${BOOT_TIMEOUT:-20}"
+REBUILD_DISK="${ROLLBACK_RELAY_REBUILD_DISK:-1}"
 
 mkdir -p "$(dirname "$SERIAL")" "$(dirname "$DISK")"
 
-# The disk is persistent: only rebuild it when it is missing or the caller
-# asked for a different slot_b_ok.
-if [ ! -f "$DISK" ] || [ "${ROLLBACK_RELAY_REBUILD_DISK:-1}" = "1" ]; then
+# The disk is persistent: rebuild it only when it is missing or the caller
+# asked for it. Otherwise rewrite slot.cfg in place and reboot it.
+if [ "$REBUILD_DISK" = "1" ] || [ ! -f "$DISK" ]; then
   bash "$ROOT/scripts/build_boot_disk.sh" "$DISK" "$SLOT_B_OK" 1>&2
+else
+  bash "$ROOT/scripts/set_slot_cfg.sh" "$DISK" "$SLOT_B_OK" 1>&2
 fi
 
 "$QEMU" \
