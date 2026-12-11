@@ -1,0 +1,17 @@
+# QNX 8.0 SDP target build for the slot image (Rollback Relay).
+#
+# This is the real QNX target recipe; the local boot harness builds the same
+# source freestanding with the host gcc (scripts/build_boot_disk.sh) because
+# the QNX SDP is not installed on the build machine.
+#
+#   source $QNX_SDP_ENV/qsdp-env.sh
+#   qcc -Vgcc_ntox86_64 -O2 -Wall -o relay-slot ../boot/target.c
+#
+# The QNX image is packed into the A/B slots of the raw boot disk by
+# scripts/build_boot_disk.sh when QNX_SLOT_A_IMAGE / QNX_SLOT_B_IMAGE point
+# at built binaries.
+target: qnx800
+arch: x86_64
+toolchain: qcc -Vgcc_ntox86_64
+sources:
+  - ../boot/target.c
