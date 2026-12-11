@@ -43,12 +43,34 @@ chain is testable locally: `test/slot-selector` boots a persistent disk, flips
 `slot_b_ok` on the disk between reboots, and asserts the banner flips with it
 while the QEMU argv stays identical.
 
+## Durable slot.cfg (S3)
+
+`src/slotcfg.ts` is the metadata store that writes `slot.cfg`:
+
+- every write goes to `slot.cfg.tmp`, is `fsync`ed, then `rename`d over
+  `slot.cfg`, followed by a directory `fsync` - a power cut leaves either the
+  old complete file or the new complete file, never a half-written one;
+- the file ends with `checksum=<16 hex>` (first 16 hex digits of the SHA-256
+  of the payload), so a torn or truncated file is detected on read;
+- a reader that finds no checksum, a bad checksum or garbage falls back to the
+  safe default: slot A.
+
+`boot/uboot/boot.cmd` applies the same rule on the boot path: a `slot.cfg`
+without a full 16-digit checksum is ignored (`slot_b_ok` forced to 0) and
+U-Boot prints `Booting slot A`. Nothing repairs the file at boot - the stale
+`slot.cfg.tmp` from an interrupted write is simply unlinked.
+
+The power-loss test (`test/slotcfg`) rewrites `slot.cfg` in a child process
+and SIGKILLs it 100 times at random points, then verifies the checksum on
+"restart" and asserts U-Boot boots A on every torn/unreadable result.
+
 ## Commands
 
 ```sh
 npm install
 npx vitest run test/boot           # boot baseline
 npx vitest run test/slot-selector  # acceptance: A/B selector gate
+npx vitest run test/slotcfg       # acceptance: durable slot.cfg + power loss
 ```
 
 Scripts:

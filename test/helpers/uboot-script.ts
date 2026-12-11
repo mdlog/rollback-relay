@@ -21,7 +21,9 @@ interface Ctx {
 }
 
 function expand(token: string, env: Record<string, string>): string {
-  return token.replace(/\$\{([a-zA-Z0-9_]+)\}/g, (_, name: string) => env[name] ?? '');
+  return token
+    .replace(/\$\{#([a-zA-Z0-9_]+)\}/g, (_, name: string) => String((env[name] ?? '').length))
+    .replace(/\$\{([a-zA-Z0-9_]+)\}/g, (_, name: string) => env[name] ?? '');
 }
 
 function tokenize(line: string): string[] {
@@ -81,9 +83,25 @@ function execCtx(ctx: Ctx, command: string): void {
         }
         return;
       }
+      if (expandedArgs[0] === '-n') {
+        // test -n <value>: true when the value is non-empty.
+        if (expandedArgs.length !== 2) {
+          throw new Error(`uboot-script: test -n needs one argument in: ${command}`);
+        }
+        if (expandedArgs[1] === '') {
+          throw new TestFailed();
+        }
+        return;
+      }
       const [lhs, op, rhs] = expandedArgs;
       if (op === '=') {
         if (lhs !== rhs) {
+          throw new TestFailed();
+        }
+        return;
+      }
+      if (op === '!=') {
+        if (lhs === rhs) {
           throw new TestFailed();
         }
         return;
@@ -127,12 +145,19 @@ function execCtx(ctx: Ctx, command: string): void {
       if (args[0] !== 'import') {
         throw new Error(`uboot-script: unsupported env subcommand '${args[0]}'`);
       }
-      const text = ctx.files['slot.cfg'] ?? '';
+      // U-Boot's `env import -t` reads NUL-terminated strings and stops at
+      // the first line that is not key=value - a torn write therefore drops
+      // the truncated last line instead of importing half of it.
+      const text = (ctx.files['slot.cfg'] ?? '').replace(/\0+$/g, '');
       for (const line of text.split('\n')) {
-        const m = /^([a-zA-Z0-9_]+)=(.*)$/.exec(line.trim());
-        if (m) {
-          ctx.env[m[1]] = m[2];
+        if (line === '') {
+          continue;
         }
+        const m = /^([a-zA-Z0-9_]+)=(.*)$/.exec(line);
+        if (!m) {
+          break;
+        }
+        ctx.env[m[1]] = m[2];
       }
       return;
     }
