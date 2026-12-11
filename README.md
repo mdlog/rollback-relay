@@ -113,6 +113,31 @@ PASS, 1 on FAIL with `attestation mismatch`, 2 on usage errors; `relay push`
 writes to `/pps/relay/update` through an in-process relayd; `relay sign`
 signs with a private key file you manage; `relay status` prints `slot.cfg`.
 
+## Power-fail harness (S7)
+
+`test/helpers/powerfail.ts` cuts the power of a running update at 0, 50 and
+90 % of the slot B write and restarts the device:
+
+- the device is a writer process (`powerfail-writer.ts`) running relayd on a
+  disk-backed `slot.cfg` and slot B; the power cut is a `SIGKILL` - no
+  cleanup, no flush, no chance to finish;
+- the harness polls the progress journal and the durable `slot.cfg` copy and
+  kills at the first byte count at or past the target, then waits for the
+  process to exit before reading the disk;
+- the write of a 4 KiB image finishes in milliseconds, so a cut can land
+  late: each attempt is retried on a slower device (a pause before every
+  chunk) until the target is actually hit, and every attempt is kept;
+- restart is the same persistent QEMU disk: the `slot.cfg` the cut left
+  behind is what the selector reads, and the serial log plus a `status-N.log`
+  (relay status, `slot.cfg` lines, serial) are kept per attempt.
+
+Each accepted attempt asserts `Booting slot A` on serial, relay status
+`incomplete_write`, `slot_b_ok=0`, and a `slot.cfg` that still verifies - no
+manual fsck and no reflash. relayd persists `update_state`, `bytes_written`
+and `signature_status` to `slot.cfg` (`persistProgress`), so a device that
+starts with a non-final `update_state` reports `incomplete_write` instead of
+pretending the update never happened.
+
 ## Commands
 
 ```sh
@@ -122,6 +147,7 @@ npx vitest run test/slot-selector  # acceptance: A/B selector gate
 npx vitest run test/slotcfg       # acceptance: durable slot.cfg + power loss
 npx vitest run test/pps           # acceptance: relayd PPS object + state machine
 npx vitest run test/manifest     # acceptance: SHA-256 + ed25519 verifier
+npx vitest run test/power-fail   # acceptance: power cut at 0/50/90 %, restart
 ```
 
 Scripts:

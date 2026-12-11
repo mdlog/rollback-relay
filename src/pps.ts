@@ -53,6 +53,7 @@ export class PpsObject {
 
   private readonly attributes = new Map<string, string>();
   private handler: PpsWriteHandler | undefined;
+  private publishHook: ((delta: PpsAttributes) => void) | undefined;
   /** Every publish, as a delta, in order - what a PPS subscriber would see. */
   readonly published: PpsAttributes[] = [];
   /** Every client write, in order. */
@@ -94,6 +95,7 @@ export class PpsObject {
     }
     if (Object.keys(changed).length > 0) {
       this.published.push(changed);
+      this.publishHook?.(changed);
     }
     return formatDelta(changed);
   }
@@ -101,6 +103,14 @@ export class PpsObject {
   /** Server side: install the handler for client writes to the object. */
   onWrite(handler: PpsWriteHandler): void {
     this.handler = handler;
+  }
+
+  /**
+   * Server side: observe every published delta - what a PPS subscriber sees.
+   * Used by the power-fail harness to journal progress as it is published.
+   */
+  onPublish(handler: (delta: PpsAttributes) => void): void {
+    this.publishHook = handler;
   }
 
   /**

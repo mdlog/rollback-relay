@@ -13,6 +13,7 @@
     "test:selector": "vitest run test/slot-selector",
     "test:slotcfg": "vitest run test/slotcfg",
     "test:pps": "vitest run test/pps",
+    "test:power-fail": "vitest run test/power-fail",
     "manifest": "vitest run test/manifest",
     "verify": "vite-node bin/relay verify --manifest manifests/good.json --payload manifests/slot_b.img",
     "push": "vite-node bin/relay push --slot B --manifest manifests/good.json --payload manifests/slot_b.img"

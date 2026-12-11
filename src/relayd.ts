@@ -36,6 +36,12 @@ export type UpdateState = (typeof UPDATE_STATES)[number] | 'rejected' | 'incompl
 
 export type SignatureStatus = 'NONE' | 'PENDING' | 'PASS' | 'FAIL';
 
+/**
+ * Update states an update never leaves again. Anything else in slot.cfg on
+ * start means the device stopped while an update was running.
+ */
+const FINAL_UPDATE_STATES = new Set(['ready', 'rejected', 'incomplete_write']);
+
 export interface RelaydOptions {
   /** Object path, default /pps/relay/update. */
   ppsPath?: string;
@@ -56,6 +62,13 @@ export interface RelaydOptions {
   slotDevice?: SlotDevice;
   /** Chunk size of the streamed write, default 512 bytes (one sector). */
   chunkSize?: number;
+  /**
+   * Persist bytes_written to slot.cfg on every chunk, not only on state
+   * changes. A power cut then leaves the exact progress on disk, which the
+   * power-fail harness reads on restart. Off by default: one durable write per
+   * chunk is a real cost on a device.
+   */
+  persistProgress?: boolean;
 }
 
 export interface UpdateRequest extends PpsAttributes {
@@ -93,6 +106,7 @@ export class Relayd {
   private readonly slotCfgPath?: string;
   private readonly slotDevice?: SlotDevice;
   private readonly chunkSize: number;
+  private readonly persistProgress: boolean;
   /** slot_b_ok when no slot.cfg path is configured (the in-memory device). */
   private localSlotBok: '0' | '1' = '0';
 
@@ -104,6 +118,7 @@ export class Relayd {
     this.slotCfgPath = options.slotCfgPath;
     this.slotDevice = options.slotDevice;
     this.chunkSize = options.chunkSize ?? DEFAULT_CHUNK_SIZE;
+    this.persistProgress = options.persistProgress ?? false;
     this.pps = new PpsObject(options.ppsPath ?? PPS_UPDATE_PATH, initialAttributes(this.slot));
     this.pps.onWrite((payload) => this.handleWrite(payload));
   }
@@ -130,16 +145,68 @@ export class Relayd {
     return readSlotCfg(this.slotCfgPath).cfg.slot_b_ok === '1' ? '1' : '0';
   }
 
-  /** Start serving the object: log the registration. */
+  /**
+   * Start serving the object: log the registration.
+   *
+   * With a slot.cfg path, the durable update metadata is read first. An
+   * update that was running when the device lost power left `update_state`
+   * non-final: that update did not finish, so the slot it was writing is not
+   * bootable and the object reports incomplete_write. This is a read of the
+   * metadata, not a repair pass - nothing on the boot partition is rewritten.
+   */
   start(): void {
     this.log(`relayd: registered ${this.pps.path}`);
+    const interrupted = this.startedWithInterruptedUpdate();
+    if (interrupted) {
+      this.log(`relayd: incomplete_write: update was ${interrupted.state} at ${interrupted.bytesWritten} bytes when the device stopped`);
+      this.markSlotUnbootable();
+      this.pps.publish({
+        state: 'incomplete_write',
+        signature_status: interrupted.signatureStatus,
+        bytes_written: interrupted.bytesWritten,
+      });
+    }
     this.log(`relayd: state ${this.state}`);
+  }
+
+  /** The unfinished update left in slot.cfg, if any. */
+  private startedWithInterruptedUpdate():
+    | { state: string; bytesWritten: string; signatureStatus: SignatureStatus }
+    | undefined {
+    if (this.slotCfgPath === undefined) {
+      return undefined;
+    }
+    const { cfg } = readSlotCfg(this.slotCfgPath);
+    const state = cfg.update_state;
+    if (state === undefined || state === '' || FINAL_UPDATE_STATES.has(state)) {
+      return undefined;
+    }
+    const status = cfg.signature_status;
+    return {
+      state,
+      bytesWritten: cfg.bytes_written ?? '0',
+      signatureStatus: status === 'PASS' || status === 'FAIL' || status === 'PENDING' ? status : 'NONE',
+    };
+  }
+
+  /** Durably record the update state and progress in slot.cfg (power-fail harness). */
+  private persist(delta: PpsAttributes): void {
+    if (this.slotCfgPath === undefined) {
+      return;
+    }
+    const current = readSlotCfg(this.slotCfgPath);
+    const next: Record<string, string> = { ...current.cfg };
+    for (const [key, value] of Object.entries(delta)) {
+      next[key] = value;
+    }
+    writeSlotCfg(this.slotCfgPath, next);
   }
 
   /** Move to a new state, publish the delta and log the transition. */
   private transition(to: UpdateState, delta: PpsAttributes = {}): void {
     const from = this.state;
     this.pps.publish({ state: to, ...delta });
+    this.persist({ update_state: to, ...(delta.bytes_written !== undefined ? { bytes_written: delta.bytes_written } : {}), ...(delta.signature_status !== undefined ? { signature_status: delta.signature_status } : {}) });
     this.log(`relayd: state ${from} -> ${to}`);
   }
 
@@ -204,6 +271,9 @@ export class Relayd {
       }
       written += accepted;
       this.pps.publish({ bytes_written: String(written) });
+      if (this.persistProgress) {
+        this.persist({ bytes_written: String(written) });
+      }
     }
     return written;
   }
