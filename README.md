@@ -80,6 +80,39 @@ serves at `/pps/relay/update`:
   `NONE -> PENDING -> PASS` (the real SHA-256 + ed25519 verdict arrives in S5),
   and a write missing `manifest` or `payload` ends in `rejected`.
 
+## Manifest verification (S5)
+
+`src/manifest.ts` is the verifier both `relayd` and the `relay` CLI use:
+
+- a manifest is `{version, slot, image_hash, ed25519_signature, signer_key_id,
+  timestamp}`; parsing is strict (unknown or missing fields, a non
+  `sha256:<64 hex>` hash, a signature that is not 64 base64 bytes, a bad
+  timestamp or key id are all rejected);
+- `image_hash` is the SHA-256 of the payload image, `signer_key_id` is the
+  first 16 hex digits of the SHA-256 of the signer's SPKI public key, and the
+  ed25519 signature covers the canonical bytes: every field except the
+  signature, sorted by name, JSON without whitespace;
+- verification is fail-closed and ordered: parse -> pinned key lookup ->
+  signature -> payload hash. There is no partially accepted manifest.
+
+`keys/signer.pub` is the checked-in **dev** ed25519 public key (the private
+half is deliberately not in the repo; production would use an HSM - an
+explicit non-goal). `manifests/` holds the deterministic fixtures:
+`good.json` (PASS), `tampered-hash.json` and `bad-signature.json` (both
+rejected), plus `slot_b.img`, the payload they describe.
+
+In `relayd`, a rejected manifest prints `attestation mismatch`, publishes
+`signature_status=FAIL`, ends in state `rejected`, and clears `slot_b_ok`
+(never leaves a bootable B behind). A verified manifest publishes
+`signature_status=PASS` and moves to `ready`; slot B is only marked bootable
+after the full write is re-verified (S6).
+
+The `relay` CLI (`src/cli.ts`, entry point `bin/relay`) runs the same
+verifier on the host: `relay verify --manifest <m> --payload <p>` exits 0 on
+PASS, 1 on FAIL with `attestation mismatch`, 2 on usage errors; `relay push`
+writes to `/pps/relay/update` through an in-process relayd; `relay sign`
+signs with a private key file you manage; `relay status` prints `slot.cfg`.
+
 ## Commands
 
 ```sh
@@ -88,6 +121,7 @@ npx vitest run test/boot           # boot baseline
 npx vitest run test/slot-selector  # acceptance: A/B selector gate
 npx vitest run test/slotcfg       # acceptance: durable slot.cfg + power loss
 npx vitest run test/pps           # acceptance: relayd PPS object + state machine
+npx vitest run test/manifest     # acceptance: SHA-256 + ed25519 verifier
 ```
 
 Scripts:

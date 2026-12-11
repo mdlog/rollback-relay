@@ -1,0 +1,7 @@
+#!/usr/bin/env node
+// relay - entry point for the CLI in src/cli.ts.
+// The sources are TypeScript; on the host this shim runs them through the
+// local vite-node (a dev dependency), on the QNX target they are compiled.
+import { runCli } from '../src/cli.ts';
+
+process.exitCode = runCli(process.argv.slice(2));

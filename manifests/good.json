@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "slot": "B",
+  "image_hash": "sha256:d41d438c379110c7f7b2c561b1f04f26c1b4549110791f8e022f48974280c13e",
+  "ed25519_signature": "+UCDL0gUtnDq8co3E4mJiv0TdoR4cuirq+WKc8VGKuU1KQAGeF+zgwpwq+z5om7cE5q5hLVdJj3CxaHJoirjBA==",
+  "signer_key_id": "979cde79e02ed8f1",
+  "timestamp": "2026-12-11T00:00:00Z"
+}

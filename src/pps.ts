@@ -100,7 +100,13 @@ export class PpsObject {
   }
 }
 
-/** Parse a `key=value` PPS write payload. Blank lines and `#` comments are ignored. */
+/**
+ * Parse a `key=value` PPS write payload. Blank lines and `#` comments are ignored.
+ *
+ * The format is line-oriented: a value never spans lines. A multi-line value
+ * (a pretty-printed JSON manifest written raw) is rejected as a malformed
+ * field instead of being silently split - `relay push` sends one-line values.
+ */
 export function parsePpsPayload(payload: string): PpsAttributes {
   const fields: PpsAttributes = {};
   for (const raw of payload.split('\n')) {

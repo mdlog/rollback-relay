@@ -12,10 +12,16 @@
     "test:boot": "vitest run test/boot",
     "test:selector": "vitest run test/slot-selector",
     "test:slotcfg": "vitest run test/slotcfg",
-    "test:pps": "vitest run test/pps"
+    "test:pps": "vitest run test/pps",
+    "manifest": "vitest run test/manifest",
+    "verify": "vite-node bin/relay verify --manifest manifests/good.json --payload manifests/slot_b.img",
+    "push": "vite-node bin/relay push --slot B --manifest manifests/good.json --payload manifests/slot_b.img"
   },
   "devDependencies": {
     "typescript": "^5.6.3",
     "vitest": "^3.0.5"
+  },
+  "bin": {
+    "relay": "./bin/relay"
   }
 }
