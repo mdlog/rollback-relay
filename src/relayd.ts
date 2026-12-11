@@ -15,14 +15,20 @@
  * a manifest that does not parse, is signed by an unknown key, has a bad
  * signature or does not match the payload hash is rejected with
  * `attestation mismatch`, signature_status=FAIL and slot_b_ok forced to 0.
- * Slot B is never marked bootable here - that happens only after the full
- * write is re-verified (S6).
+ *
+ * Only a verified manifest is written (S6): the image is streamed into the
+ * candidate slot in chunks, `bytes_written` is published as the progress of
+ * that write, and the slot is re-read and re-hashed afterwards. slot_b_ok=1
+ * is set last, and only when the re-read bytes hash to the manifest's
+ * image_hash. A truncated write, a slot error or a client disconnect ends in
+ * `incomplete_write` with slot_b_ok=0.
  */
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
-import { verifyManifest } from './manifest';
+import { mkdirSync, readFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { imageHash, verifyManifest } from './manifest';
 import { parsePpsPayload, PpsObject, PPS_UPDATE_PATH, type PpsAttributes } from './pps';
 import { readSlotCfg, writeSlotCfg } from './slotcfg';
+import { FileSlotDevice, type SlotDevice } from './slotwriter';
 
 export const UPDATE_STATES = ['idle', 'writing', 'verifying', 'ready'] as const;
 
@@ -43,12 +49,22 @@ export interface RelaydOptions {
   root?: string;
   /** Optional slot.cfg path: slot_b_ok is read here and forced to 0 on rejection. */
   slotCfgPath?: string;
+  /**
+   * The candidate slot the image is written into. Without it a file-backed
+   * slot lives at `<root>/slots/slot_<slot>.img` - the local harness device.
+   */
+  slotDevice?: SlotDevice;
+  /** Chunk size of the streamed write, default 512 bytes (one sector). */
+  chunkSize?: number;
 }
 
 export interface UpdateRequest extends PpsAttributes {
   manifest: string;
   payload: string;
 }
+
+/** Default chunk of the streamed write: one 512-byte sector. */
+export const DEFAULT_CHUNK_SIZE = 512;
 
 /** The attributes /pps/relay/update starts with. */
 export function initialAttributes(slot: 'A' | 'B' = 'B'): PpsAttributes {
@@ -75,6 +91,8 @@ export class Relayd {
   private readonly keyDir?: string;
   private readonly root: string;
   private readonly slotCfgPath?: string;
+  private readonly slotDevice?: SlotDevice;
+  private readonly chunkSize: number;
   /** slot_b_ok when no slot.cfg path is configured (the in-memory device). */
   private localSlotBok: '0' | '1' = '0';
 
@@ -84,8 +102,20 @@ export class Relayd {
     this.keyDir = options.keyDir;
     this.root = options.root ?? process.cwd();
     this.slotCfgPath = options.slotCfgPath;
+    this.slotDevice = options.slotDevice;
+    this.chunkSize = options.chunkSize ?? DEFAULT_CHUNK_SIZE;
     this.pps = new PpsObject(options.ppsPath ?? PPS_UPDATE_PATH, initialAttributes(this.slot));
     this.pps.onWrite((payload) => this.handleWrite(payload));
+  }
+
+  /** The candidate slot, created on first use at `<root>/slots/slot_<slot>.img`. */
+  private candidateSlot(): SlotDevice {
+    if (this.slotDevice !== undefined) {
+      return this.slotDevice;
+    }
+    const dir = resolve(this.root, 'slots');
+    mkdirSync(dir, { recursive: true });
+    return new FileSlotDevice(join(dir, `slot_${this.slot.toLowerCase()}.img`));
   }
 
   get state(): UpdateState {
@@ -138,9 +168,51 @@ export class Relayd {
   }
 
   /**
+   * Abort a write that was already accepted: the candidate slot stays
+   * unbootable and the state says why. Never called after a successful ack.
+   */
+  private incomplete(reason: string): void {
+    this.log(`relayd: incomplete_write: ${reason}`);
+    this.markSlotUnbootable();
+    this.transition('incomplete_write');
+  }
+
+  /** Mark the candidate slot bootable - the last step of a verified write. */
+  private markSlotBootable(): void {
+    const key = `slot_${this.slot.toLowerCase()}_ok`;
+    if (this.slotCfgPath === undefined) {
+      this.localSlotBok = '1';
+      return;
+    }
+    const current = readSlotCfg(this.slotCfgPath);
+    writeSlotCfg(this.slotCfgPath, { ...current.cfg, [key]: '1' });
+  }
+
+  /**
+   * Stream the image into the candidate slot, publishing bytes_written after
+   * every chunk. Returns the number of bytes the slot accepted; a short
+   * accept is the caller's signal that the write is incomplete.
+   */
+  private streamToSlot(slot: SlotDevice, image: Buffer): number {
+    let written = 0;
+    while (written < image.length) {
+      const chunk = image.subarray(written, Math.min(written + this.chunkSize, image.length));
+      const accepted = slot.write(written, chunk);
+      if (accepted !== chunk.length) {
+        written += accepted;
+        break;
+      }
+      written += accepted;
+      this.pps.publish({ bytes_written: String(written) });
+    }
+    return written;
+  }
+
+  /**
    * A client write to /pps/relay/update. The write starts an update job:
-   * idle -> writing -> verifying, then either ready (manifest verified) or
-   * rejected (attestation mismatch). bytes_written tracks the payload size.
+   * idle -> writing -> verifying, then ready (manifest verified, image
+   * written and re-verified) or rejected (attestation mismatch). A write that
+   * dies after it was accepted ends in incomplete_write.
    */
   handleWrite(payload: string): void {
     let fields: PpsAttributes;
@@ -168,7 +240,6 @@ export class Relayd {
       this.reject(`rejected write: ${(err as Error).message}`);
       return;
     }
-    this.pps.publish({ bytes_written: String(image.length) });
 
     let manifestText: string;
     try {
@@ -180,13 +251,57 @@ export class Relayd {
 
     this.transition('verifying', { signature_status: 'PENDING' });
 
+    // Verify before writing anything: an unverified image never reaches a slot.
     const outcome = verifyManifest(manifestText, { payload: image, keyDir: this.keyDir });
     if (!outcome.ok) {
       this.reject(`attestation mismatch (${outcome.reason}: ${outcome.detail})`);
       return;
     }
-
     this.pps.publish({ signature_status: 'PASS' });
+
+    let slot: SlotDevice;
+    try {
+      slot = this.candidateSlot();
+    } catch (err) {
+      this.incomplete(`cannot open the target slot: ${(err as Error).message}`);
+      return;
+    }
+
+    // A slot acked by an earlier update is no longer bootable once it is
+    // being overwritten: a power cut mid-write must not boot a half image.
+    // It is acked again only after the post-write re-hash below.
+    this.markSlotUnbootable();
+
+    let written: number;
+    try {
+      written = this.streamToSlot(slot, image);
+    } catch (err) {
+      // A slot error or a client disconnect mid-write: the slot is partial.
+      this.incomplete(`write aborted after ${this.pps.read('bytes_written')} bytes: ${(err as Error).message}`);
+      return;
+    }
+    if (written !== image.length) {
+      this.incomplete(`truncated write: ${written}/${image.length} bytes accepted`);
+      return;
+    }
+
+    // Post-write verification: read the slot back and hash what is really there.
+    const expected = imageHash(image);
+    let actual: string;
+    try {
+      actual = imageHash(slot.read().subarray(0, image.length));
+    } catch (err) {
+      this.incomplete(`cannot re-read the slot: ${(err as Error).message}`);
+      return;
+    }
+    if (actual !== expected) {
+      this.incomplete(`post-write verification failed: slot holds ${actual}, manifest declares ${expected}`);
+      return;
+    }
+    this.log(`relayd: post-write verification OK (${expected})`);
+
+    // Only now is the slot allowed to be marked bootable.
+    this.markSlotBootable();
     this.transition('ready', { slot: this.slot });
   }
 }

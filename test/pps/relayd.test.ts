@@ -27,7 +27,8 @@ function makeRelayd() {
 }
 
 // The manifest path does not exist in the temp root, so the write is
-// rejected after the payload was read and counted.
+// rejected before anything is streamed into the slot (S6: verification comes
+// first), and bytes_written stays at 0.
 const GOOD_WRITE = `manifest=manifests/4a1e.json\npayload=${PAYLOAD}\nslot=B\n`;
 
 describe('relayd PPS resource manager', () => {
@@ -59,7 +60,8 @@ describe('relayd PPS resource manager', () => {
     relayd.pps.write(GOOD_WRITE);
 
     expect(relayd.state).toBe('rejected');
-    expect(relayd.pps.read('bytes_written')).toBe(String('short payload'.length));
+    // Nothing was written: an unverified image never reaches the slot.
+    expect(relayd.pps.read('bytes_written')).toBe('0');
     expect(relayd.pps.read('signature_status')).toBe('FAIL');
 
     const transitions = lines.filter((line) => line.includes('state') && line.includes('->'));
@@ -105,7 +107,6 @@ describe('relayd PPS resource manager', () => {
 
     expect(relayd.pps.published).toEqual([
       { state: 'writing' },
-      { bytes_written: String('short payload'.length) },
       { state: 'verifying', signature_status: 'PENDING' },
       { signature_status: 'FAIL' },
       { state: 'rejected' },
@@ -138,7 +139,8 @@ describe('relayd PPS resource manager', () => {
 
     relayd.pps.write(`manifest=manifests/77b0.json\npayload=other.bin\n`);
     expect(relayd.state).toBe('rejected');
-    expect(relayd.pps.read('bytes_written')).toBe(String('a much longer payload than before'.length));
+    // A rejected write resets progress: the counter belongs to one attempt.
+    expect(relayd.pps.read('bytes_written')).toBe('0');
   });
 });
 

@@ -34,6 +34,19 @@ function formatDelta(delta: PpsAttributes): string {
     .join('');
 }
 
+/**
+ * A client write cut short: `relay push` went away before relayd finished
+ * with the update (Ctrl-C, a killed process, a dropped link). On QNX this is
+ * a PPS write that ends without its terminating newline; here the client
+ * signals it explicitly with `write(payload, { disconnect: true })`.
+ */
+export class PpsDisconnectError extends Error {
+  constructor(path: string) {
+    super(`pps: client disconnected from ${path}`);
+    this.name = 'PpsDisconnectError';
+  }
+}
+
 export class PpsObject {
   /** Absolute object path, e.g. /pps/relay/update. */
   readonly path: string;
@@ -90,13 +103,22 @@ export class PpsObject {
     this.handler = handler;
   }
 
-  /** Client side: write a payload to the object (`relay push`). */
-  write(payload: string): void {
+  /**
+   * Client side: write a payload to the object (`relay push`).
+   *
+   * `disconnect` models the client vanishing mid-write: relayd still sees the
+   * partial payload, and the write ends with a PpsDisconnectError so a
+   * half-applied update is reported instead of silently accepted.
+   */
+  write(payload: string, options: { disconnect?: boolean } = {}): void {
     if (!this.handler) {
       throw new Error(`pps: ${this.path} has no writer`);
     }
     this.writes.push(payload);
     this.handler(payload);
+    if (options.disconnect) {
+      throw new PpsDisconnectError(this.path);
+    }
   }
 }
 

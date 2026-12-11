@@ -52,6 +52,8 @@ commands:
 
 options:
   --key-dir <dir>   signer public keys (default keys/)
+  --slot-cfg <file> slot.cfg to read and ack (push, status)
+  --root <dir>      base directory for relative manifest/payload paths (push)
 `;
 
 interface Args {
@@ -130,14 +132,17 @@ function pushCommand(options: Record<string, string>, io: CliIo): number {
     log: (line) => io.stdout(line),
     keyDir: options['key-dir'] ?? DEFAULT_KEY_DIR,
     slotCfgPath: options['slot-cfg'],
+    root: options.root ?? process.cwd(),
   });
   relayd.start();
   relayd.pps.write(`manifest=${manifest}\npayload=${payload}\nslot=${slot}\n`);
 
+  const state = relayd.pps.read('state');
   const status = relayd.pps.read('signature_status');
-  io.stdout(`state=${relayd.pps.read('state')} signature_status=${status} bytes_written=${relayd.pps.read('bytes_written')}`);
-  io.stdout(`slot_b_ok=${relayd.slotBok}`);
-  return status === 'PASS' ? 0 : 1;
+  io.stdout(`state=${state} signature_status=${status} bytes_written=${relayd.pps.read('bytes_written')}`);
+  io.stdout(`slot_${slot.toLowerCase()}_ok=${relayd.slotBok}`);
+  // Only a fully written and re-verified slot exits 0.
+  return state === 'ready' && status === 'PASS' ? 0 : 1;
 }
 
 function signCommand(options: Record<string, string>, io: CliIo): number {

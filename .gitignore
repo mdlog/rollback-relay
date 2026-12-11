@@ -2,6 +2,8 @@ build/
 node_modules/
 dist/
 coverage/
+# file-backed candidate slots written by relayd / relay push at runtime
+slots/
 .env
 .env.*
 *.log
