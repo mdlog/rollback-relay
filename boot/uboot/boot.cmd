@@ -13,6 +13,11 @@
 # (src/slotcfg.ts). A file that is unreadable, torn, truncated or has a bad
 # checksum is treated exactly like a missing one: boot slot A. The boot path
 # never repairs or replays the file - it only reads it and decides.
+#
+# U-Boot is the only thing that selects the boot slot. HAM supervises relayd
+# and, on a health timeout, runs `relay rollback` - which only clears the
+# candidate's ok flag in this file. The rollback is visible here as
+# slot_b_ok=0 and rollback_reason=<reason>, and U-Boot then boots A.
 
 setenv slot_cfg_file slot.cfg
 setenv slot_cfg_loaded 0
@@ -42,6 +47,17 @@ else
   echo "slot.cfg not found on the boot partition, defaulting to slot A"
 fi
 
+# A slot that has been booted MAX_SLOT_BOOTS (3) times is given up on. The
+# counter grows by exactly one per boot of the slot, so equality with 3 is the
+# complete bound - no numeric comparison is needed. This only changes the
+# U-Boot environment for this boot: slot.cfg on disk is not rewritten here.
+if test "${slot_b_ok}" = 1; then
+  if test "${boot_count_b}" = 3; then
+    echo "slot B reached its boot limit (boot_count_b=3), falling back to slot A"
+    setenv slot_b_ok 0
+  fi
+fi
+
 # slot_b_ok=1 means slot B was acked as good; anything else keeps slot A.
 if test "${slot_cfg_loaded}" = 1; then
   if test "${slot_b_ok}" = 1; then
@@ -52,6 +68,10 @@ if test "${slot_cfg_loaded}" = 1; then
 else
   setenv boot_slot A
 fi
+
+# Boot metadata on the serial console: the slot that was picked, its boot
+# count and, after a rollback, why the previous slot was abandoned.
+echo "slot metadata: active_slot=${active_slot} boot_count_a=${boot_count_a} boot_count_b=${boot_count_b} rollback_reason=${rollback_reason}"
 
 # QNX slot partitions (partition numbers on the boot disk).
 if test "${boot_slot}" = B; then

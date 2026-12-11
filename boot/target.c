@@ -6,6 +6,10 @@
  * the slot it was loaded as through the QEMU test-exit device so the boot
  * harness can assert which slot actually ran.
  *
+ * The slot, boot count and rollback reason of the last boot are printed by
+ * the boot selector (boot/uboot/boot.cmd, "slot metadata: ..."), which is
+ * where slot.cfg is read - this image stays a minimal freestanding payload.
+ *
  * Built freestanding (no libc) with -m16 -fno-pic -fno-pie and linked at
  * offset 0 of the load segment. It runs with DS=ES=SS=0x1000, so every
  * address is a small 16-bit offset (see boot/target.ld). QNX target builds

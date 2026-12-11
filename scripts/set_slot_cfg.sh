@@ -1,9 +1,13 @@
 #!/usr/bin/env bash
-# set_slot_cfg.sh - rewrite slot.cfg (LBA 1) in place on an existing boot
-# disk, so a reboot of the same persistent disk sees new slot metadata.
+# set_slot_cfg.sh - set slot_b_ok (LBA 1) in place on an existing boot disk,
+# so a reboot of the same persistent disk sees new slot metadata.
 #
-# This is what a device does between boots: the A/B metadata changes on disk,
-# the next boot re-reads it. Nothing on the QEMU command line changes.
+# This is what a device does between boots: one key of the A/B metadata
+# changes on disk, the next boot re-reads it. Every other key - boot counts,
+# active_slot, rollback_reason - is preserved, because a reboot must not
+# forget what the device did before it. A checksum line, when present, is
+# recomputed over the new payload (src/slotcfg.ts format). Nothing on the
+# QEMU command line changes.
 #
 # Usage: scripts/set_slot_cfg.sh <disk.img> <slot_b_ok>
 #   slot_b_ok  0 or 1
@@ -23,16 +27,41 @@ if [ ! -f "$DISK" ]; then
 fi
 
 python3 - "$DISK" "$SLOT_B_OK" <<'PY'
-import os, sys
+import hashlib, os, sys
 
 disk, ok = sys.argv[1], sys.argv[2]
-cfg = (f"slot_a_ok=1\nslot_b_ok={ok}\nactive_slot=A\n"
-       "boot_count_a=1\nboot_count_b=0\nlast_boot_result=ok\n").encode()
-cfg += b"\0" * (512 - len(cfg))
 
 with open(disk, "r+b") as f:
     f.seek(512)  # LBA 1
-    f.write(cfg)
+    raw = f.read(512)
+    text = raw.split(b"\0")[0].decode("ascii", "replace")
+    lines = [line for line in text.split("\n") if line.strip() != ""]
+
+    if not lines:
+        # No metadata yet: the safe default.
+        lines = ["slot_a_ok=1", "active_slot=A", "boot_count_a=1",
+                 "boot_count_b=0", "last_boot_result=ok"]
+
+    has_checksum = any(line.startswith("checksum=") for line in lines)
+    payload = [line for line in lines if not line.startswith("checksum=")]
+
+    replaced = False
+    for i, line in enumerate(payload):
+        if line.startswith("slot_b_ok="):
+            payload[i] = f"slot_b_ok={ok}"
+            replaced = True
+    if not replaced:
+        payload.append(f"slot_b_ok={ok}")
+
+    out = "".join(line + "\n" for line in payload)
+    if has_checksum:
+        digest = hashlib.sha256(out.encode()).hexdigest()[:16]
+        out += f"checksum={digest}\n"
+
+    data = out.encode()[:512]
+    data += b"\0" * (512 - len(data))
+    f.seek(512)
+    f.write(data)
     f.flush()
     os.fsync(f.fileno())
 PY

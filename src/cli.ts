@@ -1,15 +1,22 @@
 /**
- * relay - the host (and guest) CLI: push, verify, sign and status.
+ * relay - the host (and guest) CLI: push, verify, sign, status, rollback, ham.
  *
  *   relay verify --manifest manifests/good.json --payload manifests/slot_b.img
  *   relay push   --slot B --manifest manifests/good.json --payload manifests/slot_b.img
  *   relay sign   --key dev.pem --image manifests/slot_b.img --slot B
  *   relay status [--slot-cfg slot.cfg]
+ *   relay rollback --reason=health_timeout [--slot-cfg slot.cfg] [--rollback-log rollback.log]
+ *   relay ham    --misses 3 [--slot-cfg slot.cfg] [--rollback-log rollback.log]
  *
  * `push` writes the manifest and payload path to /pps/relay/update, exactly
  * like a client of relayd; on this host the PPS object is the local
  * implementation in src/pps.ts served by an in-process relayd. Exit codes:
  * 0 accepted / PASS, 1 rejected / FAIL, 2 usage error.
+ *
+ * `ham` is the supervisor's driver: it watches the heartbeat (or counts
+ * misses fed to it) and, at exactly 3 misses, runs the same rollback as
+ * `relay rollback --reason=health_timeout`. HAM never selects the boot slot:
+ * the rollback only clears the candidate's ok flag, the boot path decides.
  *
  * The CLI never prints or stores key material: `sign` reads a private key
  * from a file the user manages, and only the public key is ever pinned.
@@ -17,6 +24,7 @@
 import { createPrivateKey, createPublicKey, type KeyObject } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { HamSupervisor } from './ham';
 import {
   DEFAULT_KEY_DIR,
   formatManifest,
@@ -29,6 +37,15 @@ import {
 } from './manifest';
 import { createRelayd } from './relayd';
 import { readSlotCfg } from './slotcfg';
+import {
+  activeSlot,
+  appendRollbackEvent,
+  bootCount,
+  formatRollbackEvent,
+  lastRollbackReason,
+  rollback,
+  slotOk,
+} from './slotstate';
 
 export interface CliIo {
   stdout: (line: string) => void;
@@ -49,11 +66,16 @@ commands:
   sign   --key <private-key.pem> --image <file> --slot <A|B>
                                                   sign a manifest for an image
   status [--slot-cfg <file>]                       show slot state from slot.cfg
+  rollback --reason <reason> [--slot-cfg <file>] [--rollback-log <file>]
+                                                  mark the active slot unbootable, record the event
+  ham [--misses <n>] [--slot-cfg <file>] [--rollback-log <file>]
+                                                  HAM watchdog: roll back after 3 missed heartbeats
 
 options:
   --key-dir <dir>   signer public keys (default keys/)
-  --slot-cfg <file> slot.cfg to read and ack (push, status)
+  --slot-cfg <file> slot.cfg to read and ack (push, status, rollback, ham)
   --root <dir>      base directory for relative manifest/payload paths (push)
+  --rollback-log <file>  RollbackEvent log appended by rollback (default rollback.log)
 `;
 
 interface Args {
@@ -181,9 +203,70 @@ function statusCommand(options: Record<string, string>, io: CliIo): number {
   io.stdout(`active_slot=${result.cfg.active_slot}`);
   io.stdout(`boot_count_a=${result.cfg.boot_count_a} boot_count_b=${result.cfg.boot_count_b}`);
   io.stdout(`last_boot_result=${result.cfg.last_boot_result}`);
+  // What the next boot will show on serial: the slot, why it is there and
+  // how many times it has been booted.
+  const next = activeSlot(result.cfg);
+  const reason = lastRollbackReason(result.cfg);
+  io.stdout(
+    `boot_info: slot=${next}${reason !== undefined ? ` rollback_reason=${reason}` : ''} boot_count_${next.toLowerCase()}=${bootCount(result.cfg, next)} slot_${next.toLowerCase()}_ok=${slotOk(result.cfg, next)}`,
+  );
   if (!result.ok) {
     io.stderr(`relay status: ${path} unreadable (${result.reason}: ${result.detail}), reporting the safe default`);
   }
+  return 0;
+}
+
+/**
+ * `relay rollback --reason=<reason>`: the failed slot loses its ok flag and
+ * the event is appended to rollback.log. It does not boot anything - the
+ * next boot reads the flag change from slot.cfg.
+ */
+function rollbackCommand(options: Record<string, string>, io: CliIo): number {
+  const reason = options.reason;
+  if (reason === undefined || reason === 'true') {
+    throw new Error('missing --reason');
+  }
+  const slotCfgPath = options['slot-cfg'] ?? 'slot.cfg';
+  const event = rollback(slotCfgPath, reason);
+  const logPath = options['rollback-log'] ?? 'rollback.log';
+  appendRollbackEvent(logPath, event);
+
+  const after = readSlotCfg(slotCfgPath).cfg;
+  io.stdout(`rollback ${formatRollbackEvent(event)}`);
+  io.stdout(
+    `slot_${event.from_slot.toLowerCase()}_ok=${slotOk(after, event.from_slot)} next_boot=${event.to_slot}`,
+  );
+  return 0;
+}
+
+/**
+ * `relay ham`: the HAM watchdog driver. Without a heartbeat source it counts
+ * `--misses <n>` misses (the console path of a device whose relayd stopped);
+ * at exactly 3 misses it runs the rollback, through the same code path as
+ * `relay rollback --reason=health_timeout`.
+ */
+function hamCommand(options: Record<string, string>, io: CliIo): number {
+  const misses = Number(options.misses ?? '0');
+  if (!Number.isInteger(misses) || misses < 0) {
+    throw new Error(`invalid --misses ${options.misses}`);
+  }
+  const slotCfgPath = options['slot-cfg'] ?? 'slot.cfg';
+  const logPath = options['rollback-log'] ?? 'rollback.log';
+
+  const ham = new HamSupervisor({
+    rollback: (reason) => {
+      const event = rollback(slotCfgPath, reason);
+      appendRollbackEvent(logPath, event);
+      io.stdout(`rollback ${formatRollbackEvent(event)}`);
+      io.stdout(`next_boot=${event.to_slot}`);
+    },
+    log: (line) => io.stdout(line),
+  });
+  // Every miss is a full heartbeat period with no beat.
+  for (let i = 0; i < misses; i += 1) {
+    ham.tick((i + 1) * ham.periodMs);
+  }
+  io.stdout(`ham: misses=${ham.status.misses} rolled_back=${ham.status.rolledBack}`);
   return 0;
 }
 
@@ -200,6 +283,10 @@ export function runCli(argv: string[], io: CliIo = defaultIo): number {
         return signCommand(options, io);
       case 'status':
         return statusCommand(options, io);
+      case 'rollback':
+        return rollbackCommand(options, io);
+      case 'ham':
+        return hamCommand(options, io);
       case '':
       case '--help':
       case 'help':

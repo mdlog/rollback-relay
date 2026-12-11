@@ -69,6 +69,10 @@ export interface RelaydOptions {
    * chunk is a real cost on a device.
    */
   persistProgress?: boolean;
+  /** Called on every heartbeat: HAM's beat. Without it no heartbeat runs. */
+  onHeartbeat?: () => void;
+  /** Heartbeat period in ms, default 1000 (the 1 s heartbeat HAM supervises). */
+  heartbeatMs?: number;
 }
 
 export interface UpdateRequest extends PpsAttributes {
@@ -78,6 +82,9 @@ export interface UpdateRequest extends PpsAttributes {
 
 /** Default chunk of the streamed write: one 512-byte sector. */
 export const DEFAULT_CHUNK_SIZE = 512;
+
+/** Heartbeat period: relayd beats once a second, HAM expects it. */
+export const HEARTBEAT_MS = 1_000;
 
 /** The attributes /pps/relay/update starts with. */
 export function initialAttributes(slot: 'A' | 'B' = 'B'): PpsAttributes {
@@ -107,6 +114,9 @@ export class Relayd {
   private readonly slotDevice?: SlotDevice;
   private readonly chunkSize: number;
   private readonly persistProgress: boolean;
+  private readonly onHeartbeat?: () => void;
+  private readonly heartbeatMs: number;
+  private heartbeatTimer: ReturnType<typeof setInterval> | undefined;
   /** slot_b_ok when no slot.cfg path is configured (the in-memory device). */
   private localSlotBok: '0' | '1' = '0';
 
@@ -119,8 +129,33 @@ export class Relayd {
     this.slotDevice = options.slotDevice;
     this.chunkSize = options.chunkSize ?? DEFAULT_CHUNK_SIZE;
     this.persistProgress = options.persistProgress ?? false;
+    this.onHeartbeat = options.onHeartbeat;
+    this.heartbeatMs = options.heartbeatMs ?? HEARTBEAT_MS;
     this.pps = new PpsObject(options.ppsPath ?? PPS_UPDATE_PATH, initialAttributes(this.slot));
     this.pps.onWrite((payload) => this.handleWrite(payload));
+  }
+
+  /**
+   * Start the 1 s heartbeat HAM supervises. A miss is a period with no beat,
+   * so the beat has to keep coming while relayd is alive - it is not tied to
+   * an update being in flight.
+   */
+  startHeartbeat(): void {
+    if (this.onHeartbeat === undefined || this.heartbeatTimer !== undefined) {
+      return;
+    }
+    this.onHeartbeat();
+    this.heartbeatTimer = setInterval(() => this.onHeartbeat?.(), this.heartbeatMs);
+    // The heartbeat never keeps the host process alive on its own.
+    (this.heartbeatTimer as { unref?: () => void }).unref?.();
+  }
+
+  /** Stop beating: from here on HAM's miss count grows. */
+  stopHeartbeat(): void {
+    if (this.heartbeatTimer !== undefined) {
+      clearInterval(this.heartbeatTimer);
+      this.heartbeatTimer = undefined;
+    }
   }
 
   /** The candidate slot, created on first use at `<root>/slots/slot_<slot>.img`. */
@@ -167,6 +202,7 @@ export class Relayd {
       });
     }
     this.log(`relayd: state ${this.state}`);
+    this.startHeartbeat();
   }
 
   /** The unfinished update left in slot.cfg, if any. */

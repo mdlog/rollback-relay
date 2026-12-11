@@ -47,7 +47,8 @@ _start:
     movw $1, slot_value
     movw $2, img_lba
 
-    /* scan slot.cfg for "slot_b_ok=1" */
+    /* scan slot.cfg for "slot_b_ok=1" at a line start (the count is the key
+     * length + 1, so the value byte is still inside the sector) */
     movw $0x7e00, %di
     movw $502, %cx
 scan:
@@ -74,6 +75,15 @@ check_value:
 
 banner:
     call puts
+    movw $msg_meta, %si
+    call puts
+    movw $key_count_b, %si
+    call print_kv
+    movw $msg_space, %si
+    call puts
+    /* the rollback reason is only printed after a rollback */
+    movw $key_reason, %si
+    call print_kv
 
     /* load the slot image (SLOT_SECTORS sectors) at 0x1000:0000 */
     call load_slot
@@ -84,6 +94,73 @@ banner:
     movw $0x1000, jump_ptr+2
     movw slot_value, %bx
     ljmp *jump_ptr
+
+/*
+ * find_key: %si points at a NUL-terminated "key=" string. Scans the slot.cfg
+ * sector (0x7e00) for it and returns %di one past the key, carry clear.
+ * Not found: carry set. The scan is bounded by the sector.
+ */
+find_key:
+    movw $0x7e00, %di
+    movw $504, %cx
+0:
+    pushw %si
+    pushw %cx
+    pushw %di
+    /* key length: up to the NUL, kept in %bp */
+    movw %si, %bx
+    xorw %bp, %bp
+2:
+    cmpb $0, (%bx)
+    je 3f
+    incw %bx
+    incw %bp
+    jmp 2b
+3:
+    movw %bp, %cx
+    /* repe cmpsb leaves ZF set when the whole key matched - test it before
+     * the pops, which do not touch flags but make the jump harder to read. */
+    repe cmpsb
+    je 4f
+    popw %di
+    popw %cx
+    popw %si
+    incw %di
+    loop 0b
+    stc
+    ret
+4:
+    popw %di
+    popw %cx
+    popw %si
+    addw %bp, %di             /* ...one past the key: at the value */
+    clc
+    ret
+
+/* print_kv: print "key=value" for the "key=" at %si (nothing when absent).
+ * find_key leaves %di one past the key, i.e. at the value, so the label is
+ * printed by walking %si up to (not including) the NUL and the value is then
+ * printed from %di. */
+print_kv:
+    call find_key
+    jc 4f
+    pushw %di                 /* the value */
+    call puts                 /* the key, "key=", up to its NUL */
+    popw %si
+    /* a value ends at the end of its line */
+1:
+    movb (%si), %al
+    cmpb $0, %al
+    je 4f
+    cmpb $'\n', %al
+    je 4f
+    call putc
+    incw %si
+    jmp 1b
+4:
+    ret
+
+
 
 read_error:
     movw $msg_disk_error, %si
@@ -140,10 +217,10 @@ lba_to_chs:
 puts:
     lodsb
     testb %al, %al
-    jz puts_done
+    jz 1f
     call putc
     jmp puts
-puts_done:
+1:
     ret
 
 /* putc: send %al to COM1 */
@@ -162,18 +239,8 @@ wait_tx:
     ret
 
 serial_init:
-    movw $0x3f9, %dx
-    xorb %al, %al
-    outb %al, %dx
-    movw $0x3fb, %dx
-    movb $0x80, %al
-    outb %al, %dx
-    movw $0x3f8, %dx
-    movb $1, %al
-    outb %al, %dx
-    movw $0x3f9, %dx
-    xorb %al, %al
-    outb %al, %dx
+    /* 115200 baud at the default divisor (1) - what QEMU's COM1 expects;
+     * 8N1, FIFO on, modem control lines up. */
     movw $0x3fb, %dx
     movb $3, %al
     outb %al, %dx
@@ -196,6 +263,11 @@ jump_ptr:   .word 0x0000, 0x1000
 msg_a:      .asciz "Booting slot A\r\n"
 msg_b:      .asciz "Booting slot B\r\n"
 key_b_ok:   .ascii "slot_b_ok="
+key_count_b: .asciz "boot_count_b="
+key_reason: .asciz "rollback_reason="
+msg_meta:   .asciz "slot metadata: "
+msg_space:  .asciz " "
+msg_nl:     .asciz "\r\n"
 msg_disk_error: .asciz "disk read error\r\n"
 
 .org 510

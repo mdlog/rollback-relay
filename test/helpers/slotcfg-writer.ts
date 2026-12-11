@@ -15,7 +15,9 @@ for (let i = 0; ; i += 1) {
     slot_b_ok: '1',
     active_slot: 'B',
     boot_count_a: String(round),
-    boot_count_b: String(i),
+    // Well below the boot limit: B is acked in every written state, so a
+    // valid file after a kill always selects B (see MAX_SLOT_BOOTS).
+    boot_count_b: String(i % 3),
     last_boot_result: 'ok',
   });
 }
