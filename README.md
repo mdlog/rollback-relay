@@ -64,6 +64,22 @@ The power-loss test (`test/slotcfg`) rewrites `slot.cfg` in a child process
 and SIGKILLs it 100 times at random points, then verifies the checksum on
 "restart" and asserts U-Boot boots A on every torn/unreadable result.
 
+## relayd PPS resource manager (S4)
+
+`src/relayd.ts` is the update daemon and `src/pps.ts` is the PPS object it
+serves at `/pps/relay/update`:
+
+- the object exposes `state`, `bytes_written`, `signature_status` and `slot`
+  as attributes - reading one is reading one attribute file, exactly as on a
+  QNX target (the local implementation keeps them in memory; the QNX build
+  swaps in the resource-manager implementation behind the same API);
+- a write to the object (`manifest=...`, `payload=...`) drives the state
+  machine `idle -> writing -> verifying -> ready`, publishing only changed
+  attributes and logging every transition as `relayd: state <from> -> <to>`;
+- `bytes_written` tracks the payload size, `signature_status` goes
+  `NONE -> PENDING -> PASS` (the real SHA-256 + ed25519 verdict arrives in S5),
+  and a write missing `manifest` or `payload` ends in `rejected`.
+
 ## Commands
 
 ```sh
@@ -71,6 +87,7 @@ npm install
 npx vitest run test/boot           # boot baseline
 npx vitest run test/slot-selector  # acceptance: A/B selector gate
 npx vitest run test/slotcfg       # acceptance: durable slot.cfg + power loss
+npx vitest run test/pps           # acceptance: relayd PPS object + state machine
 ```
 
 Scripts:

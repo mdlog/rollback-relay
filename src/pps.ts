@@ -1,0 +1,118 @@
+/**
+ * pps - a local stand-in for the QNX PPS (Persistent Publish/Subscribe) object
+ * that relayd serves at /pps/relay/update.
+ *
+ * On a QNX target a PPS object is a directory: every attribute is a file
+ * inside it (`/pps/relay/update/state`, `.../bytes_written`, ...) and clients
+ * write to the object itself (`/pps/relay/update`) with `key=value` deltas.
+ * This module keeps exactly that shape in memory so relayd and its tests use
+ * the same API without an SDP install:
+ *
+ * - `read(name)` is reading one attribute file;
+ * - `publish(delta)` is what a server sends - only changed attributes;
+ * - `write(payload)` is a client write to the object, handed to the handler
+ *   relayd installed.
+ *
+ * The QNX build swaps this class for the resource-manager implementation; the
+ * attribute names and the write format stay the same.
+ */
+
+export const PPS_UPDATE_PATH = '/pps/relay/update';
+
+/** Attributes served on /pps/relay/update (see ARCHITECTURE.md data flow). */
+export const UPDATE_ATTRIBUTES = ['state', 'bytes_written', 'signature_status', 'slot'] as const;
+
+export type UpdateAttribute = (typeof UPDATE_ATTRIBUTES)[number];
+
+export type PpsAttributes = Record<string, string>;
+
+export type PpsWriteHandler = (payload: string) => void;
+
+function formatDelta(delta: PpsAttributes): string {
+  return Object.entries(delta)
+    .map(([key, value]) => `${key}=${value}\n`)
+    .join('');
+}
+
+export class PpsObject {
+  /** Absolute object path, e.g. /pps/relay/update. */
+  readonly path: string;
+
+  private readonly attributes = new Map<string, string>();
+  private handler: PpsWriteHandler | undefined;
+  /** Every publish, as a delta, in order - what a PPS subscriber would see. */
+  readonly published: PpsAttributes[] = [];
+  /** Every client write, in order. */
+  readonly writes: string[] = [];
+
+  constructor(path: string, initial: PpsAttributes = {}) {
+    this.path = path;
+    for (const [name, value] of Object.entries(initial)) {
+      this.attributes.set(name, value);
+    }
+  }
+
+  /** Reading one attribute file. Unknown attributes are an error, as in PPS. */
+  read(name: string): string {
+    const value = this.attributes.get(name);
+    if (value === undefined) {
+      throw new Error(`pps: no attribute ${name} on ${this.path}`);
+    }
+    return value;
+  }
+
+  has(name: string): boolean {
+    return this.attributes.has(name);
+  }
+
+  /** The whole object, as `relay status` reads it. */
+  snapshot(): PpsAttributes {
+    return Object.fromEntries(this.attributes);
+  }
+
+  /** Server side: update attributes and return the delta that was published. */
+  publish(delta: PpsAttributes): string {
+    const changed: PpsAttributes = {};
+    for (const [name, value] of Object.entries(delta)) {
+      if (this.attributes.get(name) !== value) {
+        this.attributes.set(name, value);
+        changed[name] = value;
+      }
+    }
+    if (Object.keys(changed).length > 0) {
+      this.published.push(changed);
+    }
+    return formatDelta(changed);
+  }
+
+  /** Server side: install the handler for client writes to the object. */
+  onWrite(handler: PpsWriteHandler): void {
+    this.handler = handler;
+  }
+
+  /** Client side: write a payload to the object (`relay push`). */
+  write(payload: string): void {
+    if (!this.handler) {
+      throw new Error(`pps: ${this.path} has no writer`);
+    }
+    this.writes.push(payload);
+    this.handler(payload);
+  }
+}
+
+/** Parse a `key=value` PPS write payload. Blank lines and `#` comments are ignored. */
+export function parsePpsPayload(payload: string): PpsAttributes {
+  const fields: PpsAttributes = {};
+  for (const raw of payload.split('\n')) {
+    const line = raw.trim();
+    if (line === '' || line.startsWith('#')) {
+      continue;
+    }
+    const eq = line.indexOf('=');
+    if (eq <= 0) {
+      throw new Error(`pps: malformed field ${JSON.stringify(line)}`);
+    }
+    fields[line.slice(0, eq)] = line.slice(eq + 1);
+  }
+  return fields;
+}
