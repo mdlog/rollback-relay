@@ -242,7 +242,11 @@ export class Relayd {
   private transition(to: UpdateState, delta: PpsAttributes = {}): void {
     const from = this.state;
     this.pps.publish({ state: to, ...delta });
-    this.persist({ update_state: to, ...(delta.bytes_written !== undefined ? { bytes_written: delta.bytes_written } : {}), ...(delta.signature_status !== undefined ? { signature_status: delta.signature_status } : {}) });
+    this.persist({
+      update_state: to,
+      ...(delta.bytes_written !== undefined ? { bytes_written: delta.bytes_written } : {}),
+      ...(delta.signature_status !== undefined ? { signature_status: delta.signature_status } : {}),
+    });
     this.log(`relayd: state ${from} -> ${to}`);
   }
 
@@ -363,7 +367,10 @@ export class Relayd {
       this.reject(`attestation mismatch (${outcome.reason}: ${outcome.detail})`);
       return;
     }
+    // The manifest hash is durable metadata too: `relay status` and the
+    // attestation report name the image the device was updated with.
     this.pps.publish({ signature_status: 'PASS' });
+    this.persist({ signature_status: 'PASS', manifest_hash: outcome.manifest.image_hash });
 
     let slot: SlotDevice;
     try {

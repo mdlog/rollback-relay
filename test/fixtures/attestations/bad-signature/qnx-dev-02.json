@@ -1,0 +1,17 @@
+{
+  "device_id": "qnx-dev-02",
+  "active_slot": "A",
+  "candidate_slot": "B",
+  "manifest_hash": "sha256:d41d438c379110c7f7b2c561b1f04f26c1b4549110791f8e022f48974280c13e",
+  "signature_status": "FAIL",
+  "boot_count": 0,
+  "last_rollback": {
+    "from_slot": "B",
+    "to_slot": "A",
+    "reason": "signature_mismatch",
+    "boot_count_at_failure": 1,
+    "timestamp": "2026-12-11T21:14:03Z"
+  },
+  "update_state": "rejected",
+  "source": "replay"
+}

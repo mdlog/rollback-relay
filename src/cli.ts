@@ -23,7 +23,8 @@
  */
 import { createPrivateKey, createPublicKey, type KeyObject } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { join, resolve } from 'node:path';
+import { attestFleet, renderJson, renderMarkdown } from './attestation';
 import { HamSupervisor } from './ham';
 import {
   DEFAULT_KEY_DIR,
@@ -43,6 +44,7 @@ import {
   bootCount,
   formatRollbackEvent,
   lastRollbackReason,
+  readRollbackLog,
   rollback,
   slotOk,
 } from './slotstate';
@@ -70,6 +72,8 @@ commands:
                                                   mark the active slot unbootable, record the event
   ham [--misses <n>] [--slot-cfg <file>] [--rollback-log <file>]
                                                   HAM watchdog: roll back after 3 missed heartbeats
+  attest --fleet <dir> [--json] [--rollback-log <file>]
+                                                  fleet attestation report (Markdown or JSON)
 
 options:
   --key-dir <dir>   signer public keys (default keys/)
@@ -195,23 +199,36 @@ function signCommand(options: Record<string, string>, io: CliIo): number {
   return 0;
 }
 
+/**
+ * `relay status [--slot-cfg <file>]`: what the device is running and what the
+ * last update/rollback did to it, read from slot.cfg alone. The lines are
+ * key=value so a script can grep them; the last line is the same summary the
+ * serial console prints at boot.
+ */
 function statusCommand(options: Record<string, string>, io: CliIo): number {
   const path = options['slot-cfg'] ?? 'slot.cfg';
   const result = readSlotCfg(path);
-  io.stdout(`slot_a_ok=${result.cfg.slot_a_ok}`);
-  io.stdout(`slot_b_ok=${result.cfg.slot_b_ok}`);
-  io.stdout(`active_slot=${result.cfg.active_slot}`);
-  io.stdout(`boot_count_a=${result.cfg.boot_count_a} boot_count_b=${result.cfg.boot_count_b}`);
-  io.stdout(`last_boot_result=${result.cfg.last_boot_result}`);
+  const cfg = result.cfg;
+  io.stdout(`slot_a_ok=${cfg.slot_a_ok}`);
+  io.stdout(`slot_b_ok=${cfg.slot_b_ok}`);
+  io.stdout(`active_slot=${cfg.active_slot}`);
+  io.stdout(`boot_count_a=${cfg.boot_count_a} boot_count_b=${cfg.boot_count_b}`);
+  io.stdout(`last_boot_result=${cfg.last_boot_result}`);
+  io.stdout(`manifest_hash=${cfg.manifest_hash ?? 'none'}`);
+  io.stdout(`signature_status=${cfg.signature_status ?? 'NONE'}`);
+  io.stdout(`update_state=${cfg.update_state ?? 'none'} bytes_written=${cfg.bytes_written ?? '0'}`);
   // What the next boot will show on serial: the slot, why it is there and
   // how many times it has been booted.
-  const next = activeSlot(result.cfg);
-  const reason = lastRollbackReason(result.cfg);
+  const next = activeSlot(cfg);
+  const reason = lastRollbackReason(cfg);
+  io.stdout(`last_rollback_reason=${reason ?? 'none'}`);
   io.stdout(
-    `boot_info: slot=${next}${reason !== undefined ? ` rollback_reason=${reason}` : ''} boot_count_${next.toLowerCase()}=${bootCount(result.cfg, next)} slot_${next.toLowerCase()}_ok=${slotOk(result.cfg, next)}`,
+    `boot_info: slot=${next}${reason !== undefined ? ` rollback_reason=${reason}` : ''} boot_count_${next.toLowerCase()}=${bootCount(cfg, next)} slot_${next.toLowerCase()}_ok=${slotOk(cfg, next)}`,
   );
   if (!result.ok) {
-    io.stderr(`relay status: ${path} unreadable (${result.reason}: ${result.detail}), reporting the safe default`);
+    io.stderr(
+      `relay status: ${path} unreadable (${result.reason}: ${result.detail}), reporting the safe default`,
+    );
   }
   return 0;
 }
@@ -270,6 +287,28 @@ function hamCommand(options: Record<string, string>, io: CliIo): number {
   return 0;
 }
 
+/**
+ * relay attest --fleet <dir> [--json]: the fleet attestation report.
+ * Reads the AttestationRecords in the directory plus rollback.log (when
+ * given) and prints Markdown or JSON. Exit 0 when every record is PASS,
+ * 1 when any record is FAIL (or there is nothing to attest), 2 on usage
+ * errors - the same exit-code contract as the rest of the CLI.
+ */
+function attestCommand(options: Record<string, string>, io: CliIo): number {
+  const dir = required(options, "fleet");
+  // The demo runs one command: the rollback log lives next to the records
+  // unless another path is given.
+  const logPath = options["rollback-log"] ?? join(dir, "rollback.log");
+  const rollbackLog = readRollbackLog(logPath);
+  const report = attestFleet(dir, rollbackLog);
+  const json = options.json === "true";
+  io.stdout((json ? renderJson(report) : renderMarkdown(report)).trimEnd());
+  for (const warning of report.warnings) {
+    io.stderr(`relay attest: ${warning}`);
+  }
+  return report.exitCode;
+}
+
 /** Run the CLI and return its exit code. Exported so tests call it directly. */
 export function runCli(argv: string[], io: CliIo = defaultIo): number {
   try {
@@ -287,6 +326,8 @@ export function runCli(argv: string[], io: CliIo = defaultIo): number {
         return rollbackCommand(options, io);
       case 'ham':
         return hamCommand(options, io);
+      case 'attest':
+        return attestCommand(options, io);
       case '':
       case '--help':
       case 'help':

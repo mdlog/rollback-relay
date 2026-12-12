@@ -1,0 +1,17 @@
+{
+  "device_id": "qnx-dev-03",
+  "active_slot": "A",
+  "candidate_slot": "B",
+  "manifest_hash": "sha256:0e1f2a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f80912a3b4c5d6e7f",
+  "signature_status": "PASS",
+  "boot_count": 3,
+  "last_rollback": {
+    "from_slot": "B",
+    "to_slot": "A",
+    "reason": "health_timeout",
+    "boot_count_at_failure": 3,
+    "timestamp": "2026-12-11T21:16:40Z"
+  },
+  "update_state": "incomplete_write",
+  "source": "replay"
+}

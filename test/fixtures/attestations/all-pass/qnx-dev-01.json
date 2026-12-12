@@ -1,0 +1,11 @@
+{
+  "device_id": "qnx-dev-01",
+  "active_slot": "B",
+  "candidate_slot": "none",
+  "manifest_hash": "sha256:d41d438c379110c7f7b2c561b1f04f26c1b4549110791f8e022f48974280c13e",
+  "signature_status": "PASS",
+  "boot_count": 1,
+  "last_rollback": null,
+  "update_state": "ready",
+  "source": "live"
+}

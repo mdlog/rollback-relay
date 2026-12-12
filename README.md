@@ -111,7 +111,19 @@ The `relay` CLI (`src/cli.ts`, entry point `bin/relay`) runs the same
 verifier on the host: `relay verify --manifest <m> --payload <p>` exits 0 on
 PASS, 1 on FAIL with `attestation mismatch`, 2 on usage errors; `relay push`
 writes to `/pps/relay/update` through an in-process relayd; `relay sign`
-signs with a private key file you manage; `relay status` prints `slot.cfg`.
+signs with a private key file you manage; `relay status` prints `slot.cfg`
+(active slot, manifest hash, signature status, boot counts, update state and
+the last rollback reason).
+
+`relay attest --fleet <dir> [--json]` reads one AttestationRecord per device
+(`<device_id>.json`) plus `rollback.log` and prints the fleet report as
+Markdown (default) or JSON. Exit codes: 0 every record PASS, 1 any FAIL (or
+no records), 2 usage error. A record is PASS only when its signature
+verified, its update finished `ready` and the device is not running the
+unproven candidate; records captured from saved runs carry `source: replay`
+and are labeled as such in both outputs. The fixtures in
+`test/fixtures/attestations/` are the labeled captures (all-pass,
+bad-signature, incomplete-write).
 
 ## Power-fail harness (S7)
 
@@ -148,6 +160,7 @@ npx vitest run test/slotcfg       # acceptance: durable slot.cfg + power loss
 npx vitest run test/pps           # acceptance: relayd PPS object + state machine
 npx vitest run test/manifest     # acceptance: SHA-256 + ed25519 verifier
 npx vitest run test/power-fail   # acceptance: power cut at 0/50/90 %, restart
+npx vitest run test/cli         # acceptance: status/rollback/attest + p95 benchmark
 ```
 
 Scripts:
