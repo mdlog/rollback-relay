@@ -1,0 +1,124 @@
+{
+  "voice": { "id": "onwK4e9ZLuTAKqWW03F9", "name": "Daniel (ElevenLabs premade, British, steady broadcaster)" },
+  "captionSpelling": { "relay-D": "relayd" },
+  "beats": [
+    {
+      "id": "01-title",
+      "chapter": "Rollback Relay on QNX 8.0",
+      "layout": "title",
+      "delayMs": 500,
+      "minVisualMs": 4000,
+      "text": "A car gets a firmware update over the air. It is signed, it installs, and then it hangs. Rollback Relay lets the device undo that on its own, and tells the fleet what happened. Everything you are about to see is one real run on QNX 8.0."
+    },
+    {
+      "id": "02-boot",
+      "chapter": "QNX 8.0 boots slot A, firmware under QNX HAM",
+      "layout": "terminal",
+      "step": "1/7  Boot: factory-new device",
+      "until": { "src": "operator", "match": "^step 1 PASS" },
+      "delayMs": 300,
+      "minVisualMs": 4000,
+      "anchors": [
+        { "src": "console", "match": "^Booting slot A$", "at": "the safe default" },
+        { "src": "console", "match": "^fwapp: HAM supervises", "at": "registers with QNX HAM" }
+      ],
+      "text": "This is QNX 8.0 in QEMU, built with the QNX SDP 8.0 toolchain. At startup, our boot selector reads the slot metadata from disk. On a factory-new device there is none, so it takes the safe default: slot A. The firmware registers with QNX HAM, the High Availability Manager, and sends a heartbeat every second."
+    },
+    {
+      "id": "03-tampered",
+      "chapter": "Tampered update rejected by relayd",
+      "layout": "terminal",
+      "step": "2/7  Tampered manifest",
+      "until": { "src": "operator", "match": "^step 2 PASS" },
+      "delayMs": 300,
+      "minVisualMs": 4000,
+      "anchors": [
+        { "src": "operator", "match": "^  qnx# relay push --manifest tampered", "at": "a tampered update" },
+        { "src": "console", "match": "^attestation mismatch$", "at": "reports an attestation mismatch" },
+        { "src": "operator", "match": "slot_b_ok=0$", "at": "never marked bootable" }
+      ],
+      "text": "First, a tampered update. The manifest is signed, but its image hash was swapped. relay-D, our QNX resource manager, checks the signature, reports an attestation mismatch, and slot B is never marked bootable."
+    },
+    {
+      "id": "04-signed",
+      "chapter": "Signed update streamed into slot B",
+      "layout": "terminal",
+      "step": "3/7  Signed update",
+      "until": { "src": "operator", "match": "^step 3 PASS" },
+      "delayMs": 300,
+      "minVisualMs": 4000,
+      "anchors": [
+        { "src": "operator", "match": "progress bytes_written=512$", "at": "streams it into slot B" },
+        { "src": "console", "match": "post-write verification OK", "at": "hashes the slot again" },
+        { "src": "operator", "match": "slot_b_ok=1$", "at": "marks it bootable" }
+      ],
+      "text": "Now a correctly signed update. relay-D streams it into slot B in 512-byte steps, saving progress after each one, so a power cut cannot leave a half-written slot. Then it hashes the slot again, and marks it bootable."
+    },
+    {
+      "id": "05-boot-b",
+      "chapter": "Reboot into slot B (firmware 2.0)",
+      "layout": "terminal",
+      "step": "4/7  Reboot into slot B",
+      "until": { "src": "operator", "match": "^step 4 PASS" },
+      "delayMs": 300,
+      "minVisualMs": 4000,
+      "anchors": [
+        { "src": "console", "match": "^Booting slot B$", "at": "boots it" },
+        { "src": "console", "match": "^fwapp 2.0.0-bad: firmware running", "at": "Firmware 2.0 starts" }
+      ],
+      "text": "The device reboots. The selector finds a verified slot B and boots it. Firmware 2.0 starts and checks in with HAM. But this build has a defect."
+    },
+    {
+      "id": "06-rollback",
+      "chapter": "Heartbeat lost: QNX HAM runs the rollback",
+      "layout": "terminal",
+      "step": "5/7  Heartbeat lost, HAM rolls back",
+      "until": { "src": "operator", "match": "^step 5 PASS" },
+      "delayMs": 300,
+      "minVisualMs": 4000,
+      "anchors": [
+        { "src": "console", "match": "stopped sending heartbeats", "at": "it goes silent" },
+        { "src": "console", "match": "^rollback from_slot=B", "at": "runs our rollback command" },
+        { "src": "console", "match": "^relay rollback: rebooting", "at": "reboots itself" }
+      ],
+      "text": "After five heartbeats, it goes silent. HAM sees the missed heartbeats and runs our rollback command. Slot B is marked bad, the event is logged with its reason, and the device reboots itself. Nobody touched it."
+    },
+    {
+      "id": "07-back-a",
+      "chapter": "Back on slot A",
+      "layout": "terminal",
+      "step": "6/7  Back on slot A",
+      "until": { "src": "operator", "match": "^step 6 PASS" },
+      "delayMs": 300,
+      "minVisualMs": 4000,
+      "anchors": [
+        { "src": "console", "match": "^Booting slot A$", "at": "boots slot A again" },
+        { "src": "console", "match": "last_boot_result=rollback:health_timeout", "at": "the boot record says why" }
+      ],
+      "text": "The selector boots slot A again, and the boot record says why: rollback, health timeout. The factory firmware is healthy."
+    },
+    {
+      "id": "08-attest",
+      "chapter": "Attestation record and fleet report",
+      "layout": "terminal",
+      "step": "7/7  Attestation and fleet report",
+      "until": { "src": "operator", "match": " steps in \\d+ ms on QNX 8\\.0" },
+      "delayMs": 300,
+      "minVisualMs": 4000,
+      "anchors": [
+        { "src": "operator", "match": "\"active_slot\": \"A\"", "at": "active slot A" },
+        { "src": "operator", "match": "\"rolled_back_from\": \"B\"", "at": "rollback from B to A" },
+        { "src": "operator", "match": "1 records: 1 PASS, 0 FAIL", "at": "into a fleet report" }
+      ],
+      "text": "Finally, the device reports an attestation record: active slot A, candidate B, the manifest hash, a passing signature, and the rollback from B to A. On the host, one command turns records like this into a fleet report."
+    },
+    {
+      "id": "09-end",
+      "chapter": "Open source on GitHub",
+      "layout": "end",
+      "delayMs": 300,
+      "minVisualMs": 6000,
+      "text": "Rollback Relay. Native QNX 8.0 code, open source on GitHub. This whole run, from building the image to the fleet report, took {totalS} seconds."
+    }
+  ]
+}

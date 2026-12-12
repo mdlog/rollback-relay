@@ -16,3 +16,9 @@ demo/out-capture/
 # (scripts/qnx/demo_qnx.sh), including its serial console log
 !demo/qnx-out/*.log
 demo/qnx-out/build.log
+
+# Demo video: generated output and local dependencies
+video/out/
+video/node_modules/
+video/.venv/
+video/package-lock.json

@@ -1,0 +1,93 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  :root {
+    --bg: #0a0e13; --panel: #10161d; --line: #1e2731; --text: #c8d3de; --dim: #6f8193;
+    --ok: #57d98a; --warn: #f5b942; --bad: #f47272; --info: #6fd8ea; --accent: #e9b949;
+  }
+  html, body { margin: 0; width: 1920px; height: 1080px; overflow: hidden; background: var(--bg);
+    color: var(--text); font-family: Inter, sans-serif; }
+  .mono { font-family: "DejaVu Sans Mono", monospace; }
+  .top { position: absolute; left: 40px; right: 40px; top: 24px; height: 60px; display: flex; align-items: center; gap: 22px; }
+  .brand { font-family: "Inter Display", Inter, sans-serif; font-weight: 700; font-size: 31px; color: #fff; letter-spacing: -0.3px; }
+  .step { font-size: 22px; padding: 9px 18px; border-radius: 9px; background: #19222d; color: var(--accent); border: 1px solid #2a3644; }
+  .meta { margin-left: auto; text-align: right; font-size: 16px; line-height: 1.45; color: var(--dim); }
+  .meta b { color: #aebdcb; font-weight: normal; }
+  .pane { position: absolute; top: 102px; height: 796px; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
+  #left { left: 40px; width: 1012px; }
+  #right { left: 1070px; width: 810px; }
+  .hdr { height: 46px; display: flex; align-items: center; gap: 12px; padding: 0 18px; font-size: 17px; color: var(--dim);
+    border-bottom: 1px solid var(--line); background: #0d1218; }
+  .hdr .dots { display: flex; gap: 7px; margin-right: 6px; }
+  .hdr .dots i { width: 11px; height: 11px; border-radius: 50%; background: #27323e; display: block; }
+  .hdr b { color: #dbe5ee; font-weight: normal; }
+  .body { position: absolute; top: 47px; left: 0; right: 0; bottom: 0; padding: 10px 18px 14px; display: flex;
+    flex-direction: column; justify-content: flex-end; overflow: hidden; }
+  .l { font-size: 17px; line-height: 25px; white-space: pre-wrap; word-break: break-all; padding-left: 8px; margin-left: -8px; }
+  .ok { color: var(--ok); } .warn { color: var(--warn); } .bad { color: var(--bad); } .info { color: var(--info); }
+  .cmd { color: #ffffff; }
+  .hot { background: rgba(233, 185, 73, 0.15); box-shadow: inset 4px 0 0 var(--accent); }
+  .card { position: absolute; inset: 0; display: none; flex-direction: column; justify-content: center; padding: 0 160px;
+    background: radial-gradient(1200px 700px at 75% 30%, #15202c 0%, #0a0e13 70%); }
+  .card.on { display: flex; }
+  .card h1 { margin: 0; font-family: "Inter Display", Inter, sans-serif; font-size: 104px; font-weight: 700; color: #fff; letter-spacing: -2px; }
+  .card h2 { margin: 18px 0 0; font-size: 42px; font-weight: 500; color: #d7e1ea; max-width: 1500px; line-height: 1.25; }
+  .card .chips { display: flex; gap: 14px; margin-top: 46px; flex-wrap: wrap; }
+  .card .chips span { font-size: 24px; padding: 10px 18px; border-radius: 10px; background: #18222d; border: 1px solid #2a3644; color: var(--accent); }
+  .card .foot { position: absolute; left: 160px; bottom: 210px; font-size: 22px; color: var(--dim); }
+  .card .url { margin-top: 40px; font-size: 46px; color: var(--accent); }
+  .card .facts { margin-top: 34px; font-size: 28px; line-height: 1.6; color: #c3cfdb; }
+</style>
+</head>
+<body>
+  <div class="top">
+    <div class="brand">Rollback Relay</div>
+    <div class="step mono" id="step"></div>
+    <div class="meta mono"><b>QNX 8.0 (SDP 8.0) &middot; x86_64 &middot; QEMU/KVM</b><br><span id="capture"></span></div>
+  </div>
+  <div class="pane" id="left">
+    <div class="hdr mono"><span class="dots"><i></i><i></i><i></i></span><b>QNX serial console</b> &mdash; relay-qnx-01</div>
+    <div class="body" id="console"></div>
+  </div>
+  <div class="pane" id="right">
+    <div class="hdr mono"><span class="dots"><i></i><i></i><i></i></span><b>operator</b> &mdash; scripts/qnx/demo_qnx.sh</div>
+    <div class="body" id="operator"></div>
+  </div>
+
+  <div class="card" id="title">
+    <h1>Rollback Relay</h1>
+    <h2>Signed A/B over-the-air updates that roll themselves back &mdash; running on QNX 8.0</h2>
+    <div class="chips mono"><span>QNX resource manager</span><span>QNX HAM heartbeat supervision</span><span>boot-time A/B selection</span><span>fleet attestation</span></div>
+    <div class="foot mono" id="title-foot"></div>
+  </div>
+  <div class="card" id="end">
+    <h1>Rollback Relay</h1>
+    <div class="url mono">github.com/mdlog/rollback-relay</div>
+    <div class="facts" id="end-facts"></div>
+  </div>
+
+<script>
+  const MAX_LINES = 60;
+  window.setup = (cfg) => {
+    document.getElementById('capture').textContent = cfg.captureLine;
+    document.getElementById('title-foot').textContent = cfg.titleFoot;
+    document.getElementById('end-facts').innerHTML = cfg.endFacts.map((s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;')).join('<br>');
+  };
+  window.card = (name) => {
+    for (const id of ['title', 'end']) document.getElementById(id).classList.toggle('on', id === name);
+  };
+  window.step = (text) => { document.getElementById('step').textContent = text; };
+  window.add = (pane, text, cls, hot) => {
+    const el = document.createElement('div');
+    el.className = 'l mono' + (cls ? ' ' + cls : '') + (hot ? ' hot' : '');
+    el.textContent = text;
+    const body = document.getElementById(pane);
+    body.appendChild(el);
+    while (body.children.length > MAX_LINES) body.removeChild(body.firstChild);
+  };
+  window.cool = () => { document.querySelectorAll('.hot').forEach((e) => e.classList.remove('hot')); };
+</script>
+</body>
+</html>

@@ -1,0 +1,8 @@
+{
+  "name": "rollback-relay-video",
+  "private": true,
+  "description": "Demo video pipeline (renders frames with Playwright + the system Chrome)",
+  "dependencies": {
+    "playwright-core": "1.61.1"
+  }
+}
