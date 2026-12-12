@@ -1,0 +1,20 @@
+{
+  "beat": 6,
+  "captured_at": "2026-12-12T00:26:33Z",
+  "ok": true,
+  "serial": "Booting slot A\r\nslot metadata: boot_count_b=1 rollback_reason=health_timeout\r\nQNX Neutrino 8.0.0  x86_64\r\n[slot image] startup-x86_64: pid 1\n[slot image] pps: /pps/relay/update\n[slot image] relayd: slot A image\nrelayd: ready\r\n",
+  "source": "fallback",
+  "status": {
+    "active_slot": "A",
+    "miss_limit": "3",
+    "misses": "3",
+    "next_boot": "A",
+    "rollback_events": "1",
+    "rollback_reason": "health_timeout",
+    "rolled_back": "true",
+    "serial_boot_count_b": "1",
+    "serial_rollback_reason": "health_timeout",
+    "slot_b_ok": "0"
+  },
+  "title": "HAM rolls back after exactly 3 missed heartbeats"
+}

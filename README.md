@@ -150,6 +150,43 @@ and `signature_status` to `slot.cfg` (`persistProgress`), so a device that
 starts with a non-final `update_state` reports `incomplete_write` instead of
 pretending the update never happened.
 
+## The demo (S10)
+
+`src/demo.ts` scripts the 7-step demo end to end; `scripts/demo.ts` plays it:
+
+```sh
+npx vite-node scripts/demo.ts                 # live: every step on QEMU, artifacts in demo/out
+npx vite-node scripts/demo.ts --mode fallback # every step from its recording (no QEMU)
+npx vite-node scripts/demo.ts --capture 1,2,3 # play live and save the fallback recordings
+```
+
+The seven steps: boot A with the signed manifest accepted, push the good
+manifest to B over PPS with `bytes_written` progress, cut the power at 50 %
+of the B write and boot A with `incomplete_write`, reject a bad-signature
+manifest and stay on A, boot the verified B with the 1 s heartbeat running,
+roll back after exactly 3 missed heartbeats, then attest the fleet. One run
+takes a few seconds (the budget is 90 s) and writes `serial.log`, `demo.md`
+and `demo.json`.
+
+Each step has a **fallback recording** in `demo/fallbacks/<step>.json`,
+captured from a real passing run and labeled `source: fallback`. If a live
+step fails at the venue, its recording is played instead and labeled as such
+in the artifact - a replay is never presented as a live step. `--capture`
+only ever saves a real capture: a failing step aborts the capture.
+
+**The single-device limitation, stated up front.** There is one live QEMU device
+in this demo. The fleet attestation therefore has exactly one live
+record; the bad-signature and incomplete-write records are replay captures
+labeled `source: replay` in both the Markdown and the JSON. The report is a
+CLI, not a fleet server or dashboard; the signer is a checked-in dev key; the
+boot chain is the local QEMU fixture, not Raspberry Pi hardware.
+
+The demo is the real slice of the product: it drives relayd and its PPS
+object, the manifest verifier, HAM, the slot state store and the attestation
+report. It imports no mock-data module - `findMockDataImports` scans the
+source trees for `mock-data` imports and the demo test asserts there are
+none.
+
 ## Commands
 
 ```sh
@@ -161,6 +198,7 @@ npx vitest run test/pps           # acceptance: relayd PPS object + state machin
 npx vitest run test/manifest     # acceptance: SHA-256 + ed25519 verifier
 npx vitest run test/power-fail   # acceptance: power cut at 0/50/90 %, restart
 npx vitest run test/cli         # acceptance: status/rollback/attest + p95 benchmark
+npx vitest run test/demo        # acceptance: the 7-step demo, fallbacks, no mock data
 ```
 
 Scripts:

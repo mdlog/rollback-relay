@@ -1,0 +1,16 @@
+{
+  "beat": 3,
+  "captured_at": "2026-12-12T00:26:32Z",
+  "ok": true,
+  "serial": "Booting slot A\r\nslot metadata: boot_count_b=0 \r\nQNX Neutrino 8.0.0  x86_64\r\n[slot image] startup-x86_64: pid 1\n[slot image] pps: /pps/relay/update\n[slot image] relayd: slot A image\nrelayd: ready\r\n",
+  "source": "fallback",
+  "status": {
+    "hit_at": "2048",
+    "relay_state": "incomplete_write",
+    "repair": "none (no fsck, no reflash)",
+    "serial_slot": "A",
+    "slot_b_ok": "0",
+    "target_bytes": "2048"
+  },
+  "title": "cut the power at 50 % of the B write and boot A again"
+}

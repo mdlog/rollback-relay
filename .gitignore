@@ -8,3 +8,7 @@ slots/
 .env.*
 *.log
 serial*.log
+# artifacts of a demo run (scripts/demo.ts); the fallback recordings in
+# demo/fallbacks/ are checked in - they are saved captures, not output
+demo/out/
+demo/out-capture/
