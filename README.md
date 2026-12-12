@@ -44,6 +44,10 @@ banner), the push outputs, the device's attestation JSON and the fleet
 report. `RELAY_QNX_E2E=1 npx vitest run test/qnx-native` runs the same
 demo as a test.
 
+Demo video (2:40): https://youtu.be/cnJh9G6dJUY - one such run, both panes
+verbatim (QNX serial console and the demo script), paced to the narration.
+It is made by the pipeline in `video/` (see `video/README.md`).
+
 The C core and the TypeScript implementation below share every on-disk and
 on-the-wire format. `test/qnx-native/parity.test.ts` builds the C core with the
 host compiler (the same sources `qcc` builds) and checks, on every test run,
