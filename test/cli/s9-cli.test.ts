@@ -163,6 +163,38 @@ describe('relay rollback', () => {
   });
 });
 
+describe('relay ham', () => {
+  function bootedB(): { slotCfg: string; log: string } {
+    const dir = mkdtempSync(join(tmpdir(), 'rollback-relay-s9-'));
+    const slotCfg = join(dir, 'slot.cfg');
+    writeSlotCfg(slotCfg, { slot_a_ok: '1', slot_b_ok: '1', active_slot: 'B', boot_count_b: '1' });
+    return { slotCfg, log: join(dir, 'rollback.log') };
+  }
+
+  it('rolls back to A at exactly 3 missed heartbeats', () => {
+    const { slotCfg, log } = bootedB();
+
+    const result = relay(['ham', '--misses', '3', '--slot-cfg', slotCfg, '--rollback-log', log]);
+
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain('ham: missed heartbeat 3/3');
+    expect(result.stdout).toContain('from_slot=B to_slot=A reason=health_timeout');
+    expect(result.stdout).toContain('ham: misses=3 rolled_back=true');
+    expect(readFileSync(log, 'utf8')).toContain('reason=health_timeout');
+    expect(kv(relay(['status', '--slot-cfg', slotCfg]).stdout).active_slot).toBe('A');
+  });
+
+  it('does not roll back at 2 missed heartbeats', () => {
+    const { slotCfg, log } = bootedB();
+
+    const result = relay(['ham', '--misses', '2', '--slot-cfg', slotCfg, '--rollback-log', log]);
+
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain('ham: misses=2 rolled_back=false');
+    expect(kv(relay(['status', '--slot-cfg', slotCfg]).stdout).active_slot).toBe('B');
+  });
+});
+
 describe('relay attest --fleet', () => {
   it('exits 0 for the all-PASS fleet and names every device', () => {
     const result = relay(['attest', '--fleet', fixture('all-pass')]);

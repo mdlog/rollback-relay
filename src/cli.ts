@@ -294,7 +294,9 @@ function hamCommand(options: Record<string, string>, io: CliIo): number {
     },
     log: (line) => io.stdout(line),
   });
-  // Every miss is a full heartbeat period with no beat.
+  // The watchdog starts at t=0 (the first tick only arms it); every miss
+  // after that is a full heartbeat period with no beat.
+  ham.tick(0);
   for (let i = 0; i < misses; i += 1) {
     ham.tick((i + 1) * ham.periodMs);
   }
