@@ -13,15 +13,28 @@ export interface BootResult {
 
 export interface DiskSession {
   diskPath: string;
-  /** Boot the persistent disk with slot.cfg rewritten to slotBok first. */
+  /**
+   * Rewrite slot.cfg on the SAME persistent disk (scripts/set_slot_cfg.sh,
+   * the device changing one flag between boots) and boot it again. The QEMU
+   * command line never changes.
+   */
   reboot: (slotBok: 0 | 1) => BootResult;
 }
 
-function runBoot(diskPath: string, slotBok: 0 | 1, rebuild: boolean): BootResult {
+function runBoot(diskPath: string, expected: 0 | 1, rebuild: boolean, rewrite = false): BootResult {
   const dir = mkdtempSync(join(tmpdir(), 'rollback-relay-boot-'));
   const serialPath = join(dir, 'serial.log');
 
-  execFileSync('bash', [join(repoRoot, 'scripts', 'smoke_boot.sh'), serialPath, String(slotBok)], {
+  if (rewrite) {
+    // Changing slot.cfg is the caller's act, not the boot's: smoke_boot.sh
+    // never writes slot.cfg.
+    execFileSync('bash', [join(repoRoot, 'scripts', 'set_slot_cfg.sh'), diskPath, String(expected)], {
+      cwd: repoRoot,
+      stdio: 'pipe',
+    });
+  }
+
+  execFileSync('bash', [join(repoRoot, 'scripts', 'smoke_boot.sh'), serialPath, String(expected)], {
     cwd: repoRoot,
     env: {
       ...process.env,
@@ -59,7 +72,7 @@ export function bootSession(): DiskSession {
   const dir = mkdtempSync(join(tmpdir(), 'rollback-relay-session-'));
   const diskPath = join(dir, 'boot-disk.img');
 
-  const reboot = (slotBok: 0 | 1): BootResult => runBoot(diskPath, slotBok, false);
+  const reboot = (slotBok: 0 | 1): BootResult => runBoot(diskPath, slotBok, false, true);
 
   // First boot creates the disk image.
   runBoot(diskPath, 0, true);

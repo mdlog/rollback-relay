@@ -147,9 +147,16 @@ function execCtx(ctx: Ctx, command: string): void {
       }
       // U-Boot's `env import -t` reads NUL-terminated strings and stops at
       // the first line that is not key=value - a torn write therefore drops
-      // the truncated last line instead of importing half of it.
+      // the truncated last line instead of importing half of it. A last line
+      // with no terminating newline is exactly that truncated line: it is
+      // not imported.
       const text = (ctx.files['slot.cfg'] ?? '').replace(/\0+$/g, '');
-      for (const line of text.split('\n')) {
+      const lines = text.split('\n');
+      const last = lines.length - 1;
+      if (last >= 0 && lines[last] !== '') {
+        lines.pop();
+      }
+      for (const line of lines) {
         if (line === '') {
           continue;
         }

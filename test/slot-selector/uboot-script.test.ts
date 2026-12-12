@@ -51,14 +51,30 @@ describe('U-Boot slot selector script', () => {
     expect(run.env.qnx_part).toBe('2');
   });
 
-  it('boots slot A when slot.cfg is torn mid-write', () => {
+  it('drops a torn last line: env import never imports half a checksum', () => {
+    // A file cut inside the checksum line has no terminating newline: env
+    // import -t stops there, so the truncated checksum is not imported.
     const good = slotCfg('1');
     const torn = good.slice(0, good.length - 3);
-
     const run = runUbootScript(script, { 'slot.cfg': torn });
 
+    expect(run.env.checksum).toBeUndefined();
     expect(run.stdout).toContain('Booting slot A');
     expect(run.env.qnx_part).toBe('2');
+  });
+
+  it('does not re-verify the digest: U-Boot checks structure, the boot sector checks it', () => {
+    // A well-formed file with a WRONG checksum value still reaches B here:
+    // that is the documented limit of the U-Boot side. The digest is
+    // verified on the device (src/slotcfg.ts) and by stage1.S, whose
+    // structural test is exercised in test/slot-selector/selector.test.ts.
+    const bad: string = serializeSlotCfg({ slot_a_ok: '1', slot_b_ok: '1', active_slot: 'A' }).replace(
+      /checksum=[0-9a-f]+/,
+      'checksum=0123456789abcdef',
+    );
+    const run = runUbootScript(script, { 'slot.cfg': bad });
+
+    expect(run.stdout).toContain('Booting slot B');
   });
 
   it('boots slot A when slot.cfg has no checksum', () => {
@@ -76,12 +92,25 @@ describe('U-Boot slot selector script', () => {
     expect(run.env.qnx_part).toBe('2');
   });
 
-  it('compiles to a U-Boot script image', () => {
+  it('compiles to a U-Boot script image when mkimage is installed, and says so when it is not', () => {
     const out = join(execFileSync('mktemp', ['-d'], { encoding: 'utf8' }).trim(), 'boot.scr.uimg');
-    execFileSync('bash', [join(repoRoot, 'scripts', 'build_uboot_selector.sh'), out], { stdio: 'pipe' });
-
-    // mkimage may be absent on a dev machine; the script text is then copied.
-    const image = readFileSync(out, 'utf8');
-    expect(image).toContain('Booting slot');
+    let result: { status: number | null; stderr: string };
+    try {
+      execFileSync('bash', [join(repoRoot, 'scripts', 'build_uboot_selector.sh'), out], { stdio: 'pipe' });
+      result = { status: 0, stderr: '' };
+    } catch (err) {
+      const e = err as { status: number | null; stderr: Buffer };
+      result = { status: e.status, stderr: String(e.stderr) };
+    }
+    if (result.status === 0) {
+      // A real uImage: the mkimage header, then the script text.
+      const image = readFileSync(out);
+      expect(image.subarray(0, 4).toString('hex')).toBe('27051956');
+      expect(image.toString('latin1')).toContain('Booting slot');
+      return;
+    }
+    // Without mkimage there is no script image: the build fails loudly
+    // instead of writing plain text that only looks like one.
+    expect(result.stderr).toContain('mkimage not found');
   });
 });

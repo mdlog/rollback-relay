@@ -26,5 +26,8 @@
   },
   "bin": {
     "relay": "./bin/relay"
+  },
+  "engines": {
+    "node": ">=20"
   }
 }

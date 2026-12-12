@@ -1,15 +1,16 @@
 {
   "beat": 1,
-  "captured_at": "2026-12-12T00:26:31Z",
+  "captured_at": "2026-12-12T07:57:18Z",
   "ok": true,
-  "serial": "Booting slot A\r\nslot metadata: boot_count_b=0 \r\nQNX Neutrino 8.0.0  x86_64\r\n[slot image] startup-x86_64: pid 1\n[slot image] pps: /pps/relay/update\n[slot image] relayd: slot A image\nrelayd: ready\r\n",
+  "serial": "Booting slot A\n\nQNX Neutrino 8.0.0  x86_64\n[slot image] startup-x86_64: pid 1\n[slot image] pps: /pps/relay/update\n[slot image] relayd: slot A image\nrelayd: ready\npps /pps/relay/update: state=idle signature_status=NONE bytes_written=0 slot_b_ok=0\n",
   "source": "fallback",
   "status": {
-    "manifest": "manifests/good.json",
+    "manifest": "good.json (signed for this run)",
+    "pps_object": "/pps/relay/update",
+    "pps_state": "ready",
     "qemu_slot_argument": "none",
     "serial_slot": "A",
-    "signature_status": "PASS",
-    "signer_key": "979cde79e02ed8f1"
+    "signature_status": "PASS"
   },
   "title": "boot slot A and accept the signed manifest"
 }

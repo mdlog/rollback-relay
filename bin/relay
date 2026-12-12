@@ -1,7 +1,14 @@
-#!/usr/bin/env node
-// relay - entry point for the CLI in src/cli.ts.
-// The sources are TypeScript; on the host this shim runs them through the
-// local vite-node (a dev dependency), on the QNX target they are compiled.
-import { runCli } from '../src/cli.ts';
-
-process.exitCode = runCli(process.argv.slice(2));
+#!/usr/bin/env bash
+# relay - entry point for the CLI in src/cli.ts.
+#
+# The sources are TypeScript. Node only strips types natively from 22.6 (with
+# a flag) or 23.6 (without), so this shim runs them through the local
+# vite-node, which works on every supported Node:
+#
+#   ./bin/relay status --slot-cfg slot.cfg
+#
+# On a QNX target the CLI is compiled ahead of time and this shim is not used.
+set -euo pipefail
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+root="$(dirname "$here")"
+exec node "$root/node_modules/vite-node/vite-node.mjs" "$here/relay.ts" "$@"

@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
-# set_slot_cfg.sh - set slot_b_ok (LBA 1) in place on an existing boot disk,
+# set_slot_cfg.sh - change slot_b_ok (LBA 1) in place on an existing boot disk,
 # so a reboot of the same persistent disk sees new slot metadata.
 #
-# This is what a device does between boots: one key of the A/B metadata
-# changes on disk, the next boot re-reads it. Every other key - boot counts,
-# active_slot, rollback_reason - is preserved, because a reboot must not
-# forget what the device did before it. A checksum line, when present, is
-# recomputed over the new payload (src/slotcfg.ts format). Nothing on the
-# QEMU command line changes.
+# This is a stand-in for the device changing one flag between boots. It is
+# NOT part of the normal boot path: scripts/smoke_boot.sh never calls it, and
+# the demo and power-fail harness install the device's own slot.cfg with
+# scripts/install_slot_cfg.sh. Use it only to set up a scenario on purpose.
+#
+# Every other key - boot counts, active_slot, rollback_reason - is preserved.
+# A checksum line, when present, is recomputed over the new payload
+# (src/slotcfg.ts format).
 #
 # Usage: scripts/set_slot_cfg.sh <disk.img> <slot_b_ok>
 #   slot_b_ok  0 or 1

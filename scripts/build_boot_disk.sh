@@ -4,7 +4,7 @@
 #
 # Disk layout (512-byte sectors):
 #   LBA 0        stage1 (A/B selector, reads slot.cfg)
-#   LBA 1        slot.cfg (key=value)
+#   LBA 1        slot.cfg (key=value + checksum line)
 #   LBA 2..33    slot A image
 #   LBA 34..65   slot B image
 #
@@ -56,12 +56,14 @@ if [ -n "${QNX_SLOT_B_IMAGE:-}" ]; then cp "$QNX_SLOT_B_IMAGE" "$WORK/slot_b.bin
 # --- assemble the disk ------------------------------------------------------
 {
   cat "$WORK/stage1.bin"
-  # slot.cfg: one full sector of key=value text, NUL padded
+  # slot.cfg: one full sector of key=value text plus the checksum line, the
+  # exact format src/slotcfg.ts writes and stage1/boot.cmd verify, NUL padded.
   python3 - "$SLOT_B_OK" <<'PY'
-import sys
+import hashlib, sys
 ok = sys.argv[1]
-cfg = (f"slot_a_ok=1\nslot_b_ok={ok}\nactive_slot=A\n"
-       "boot_count_a=1\nboot_count_b=0\nlast_boot_result=ok\n").encode()
+payload = (f"slot_a_ok=1\nslot_b_ok={ok}\nactive_slot=A\n"
+           "boot_count_a=1\nboot_count_b=0\nlast_boot_result=ok\n")
+cfg = (payload + "checksum=" + hashlib.sha256(payload.encode()).hexdigest()[:16] + "\n").encode()
 sys.stdout.buffer.write(cfg + b"\0" * (512 - len(cfg)))
 PY
   # slot A, padded to SLOT_SECTORS

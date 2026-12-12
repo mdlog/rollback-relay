@@ -5,9 +5,10 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { recordBoot } from '../../src/boothistory';
 import { HEARTBEAT_PERIOD_MS, HamSupervisor } from '../../src/ham';
-import { readSlotCfg, writeSlotCfg } from '../../src/slotcfg';
+import { bootSlotFrom, readSlotCfg, writeSlotCfg } from '../../src/slotcfg';
 import { MAX_SLOT_BOOTS, appendRollbackEvent, readRollbackLog, rollback } from '../../src/slotstate';
 import { repoRoot } from '../helpers/boot';
+import { runUbootScript } from '../helpers/uboot-script';
 
 /**
  * S8 (part 3) - the whole rollback on the real boot path.
@@ -68,12 +69,23 @@ function reboot(dir: string, diskPath: string, slotCfgPath: string, name: string
     stdio: 'pipe',
   });
   const serialPath = join(dir, name);
-  execFileSync('bash', [join(repoRoot, 'scripts', 'smoke_boot.sh'), serialPath, '0'], {
+  // The expected banner is whatever the installed slot.cfg selects - here A,
+  // because HAM cleared slot_b_ok. It is an assertion, not a hint: the boot
+  // path decides, and the test fails if it boots B.
+  const expected = bootSlotFrom(readFileSync(slotCfgPath, 'utf8'));
+  execFileSync('bash', [join(repoRoot, 'scripts', 'smoke_boot.sh'), serialPath, expected], {
     cwd: repoRoot,
     env: { ...process.env, ROLLBACK_RELAY_DISK: diskPath, ROLLBACK_RELAY_REBUILD_DISK: '0', BOOT_TIMEOUT: '20' },
     stdio: 'pipe',
   });
-  return readFileSync(serialPath, 'utf8');
+  const serial = readFileSync(serialPath, 'utf8');
+  // The QEMU boot sector (stage1.S) prints the banner; the slot metadata
+  // line is printed by the U-Boot selector, which is exercised by its own
+  // test (test/slot-selector/uboot-script.test.ts) - not on this QEMU path.
+  const uboot = runUbootScript(readFileSync(join(repoRoot, 'boot', 'uboot', 'boot.cmd'), 'utf8'), {
+    'slot.cfg': readFileSync(slotCfgPath, 'utf8'),
+  });
+  return `${serial}\n[uboot] ${uboot.stdout.replace(/\n/g, '\n[uboot] ')}\n`;
 }
 
 describe('rollback end to end on the QEMU boot path', () => {
@@ -110,9 +122,9 @@ describe('rollback end to end on the QEMU boot path', () => {
 
       expect(second).toContain('Booting slot A');
       expect(second).not.toContain('Booting slot B');
-      // The reason and the boot count are on the console.
-      expect(second).toMatch(/slot metadata: .*rollback_reason=health_timeout/);
-      expect(second).toMatch(/slot metadata: .*boot_count_b=1/);
+      // The reason and the boot count are on the selector's console line.
+      expect(second).toMatch(/\[uboot\] slot metadata: .*rollback_reason=health_timeout/);
+      expect(second).toMatch(/\[uboot\] slot metadata: .*boot_count_b=1/);
       expect(Number(readSlotCfg(slotCfgPath).cfg.boot_count_b)).toBeLessThanOrEqual(MAX_SLOT_BOOTS);
     },
   );

@@ -145,6 +145,26 @@ describe('fallback recordings', () => {
     }
   });
 
+  it('never lets a recording hide a failing live step', { timeout: 300_000 }, async () => {
+    // A real live run where one beat cannot hold (beat 1 boots a disk whose
+    // slot.cfg selects B, but the beat expects A): that beat is played from
+    // its recording, is labeled fallback, and carries the reason - the run
+    // is never reported as all-live.
+    const deps = createLiveDemoDeps(workDir());
+    const broken: DemoDeps = {
+      ...deps,
+      boot: (slotCfgPath) => {
+        const capture = deps.boot(slotCfgPath);
+        return { ...capture, serial: capture.serial.replace(/Booting slot A/, 'Booting slot Z') };
+      },
+    };
+    const run = await runDemo(broken, { beats: [1] });
+
+    expect(run.beats[0].source).toBe('fallback');
+    expect(run.beats[0].fallbackReason).toContain('live step did not hold');
+    expect(run.beats[0].status.fallback_file).toBe('demo/fallbacks/01.json');
+  });
+
   it('captures a recording only from a real, passing live step', async () => {
     const root = workDir('rollback-relay-demo-capture-');
     // A throwaway repo view: the fallback dir is under test, the rest is a copy of what the beat reads.

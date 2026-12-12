@@ -161,6 +161,13 @@ function pushCommand(options: Record<string, string>, io: CliIo): number {
     root: options.root ?? process.cwd(),
   });
   relayd.start();
+  // Progress is the write itself: every bytes_written the daemon publishes is
+  // printed as it happens, so a slow link shows the image streaming in.
+  relayd.pps.onPublish((delta) => {
+    if (delta.bytes_written !== undefined) {
+      io.stdout(`progress bytes_written=${delta.bytes_written}`);
+    }
+  });
   relayd.pps.write(`manifest=${manifest}\npayload=${payload}\nslot=${slot}\n`);
 
   const state = relayd.pps.read('state');

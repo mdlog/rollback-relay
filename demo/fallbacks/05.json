@@ -1,16 +1,18 @@
 {
   "beat": 5,
-  "captured_at": "2026-12-12T00:26:32Z",
+  "captured_at": "2026-12-12T07:57:20Z",
   "ok": true,
-  "serial": "Booting slot B\r\nslot metadata: boot_count_b=1 \r\nQNX Neutrino 8.0.0  x86_64\r\n[slot image] startup-x86_64: pid 1\n[slot image] pps: /pps/relay/update\n[slot image] relayd: slot B image\nrelayd: ready\r\n",
+  "serial": "Booting slot B\n\nQNX Neutrino 8.0.0  x86_64\n[slot image] startup-x86_64: pid 1\n[slot image] pps: /pps/relay/update\n[slot image] relayd: slot B image\nrelayd: ready\npps /pps/relay/update: state=idle signature_status=NONE bytes_written=0 slot_b_ok=1\n",
   "source": "fallback",
   "status": {
     "boot_count_b": "1",
+    "demo_heartbeat_period_ms": "20",
     "heartbeat_period_ms": "1000",
-    "heartbeats_observed": "5",
+    "heartbeats_after_boot": "4",
+    "heartbeats_before_boot": "1",
     "next_boot": "B",
     "slot_b_ok": "1",
     "state": "ready"
   },
-  "title": "boot the verified B and start the 1 s heartbeat"
+  "title": "boot the verified B and start the heartbeat"
 }

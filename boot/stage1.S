@@ -9,9 +9,22 @@
  *
  * Disk layout (512-byte sectors):
  *   LBA 0        stage1 (this boot sector)
- *   LBA 1        slot.cfg (key=value text)
+ *   LBA 1        slot.cfg (key=value text + checksum line)
  *   LBA 2..33    slot A image
  *   LBA 34..65   slot B image
+ *
+ * slot.cfg is only trusted when it is structurally complete:
+ *   - every key is at the START of its line (a key name inside a value never
+ *     counts);
+ *   - slot_b_ok=1 appears exactly once;
+ *   - the last non-empty line is checksum=<16 hex>.
+ * Anything else boots slot A, the same safe default as boot/uboot/boot.cmd.
+ * A torn write loses the tail of the file, and the tail is the checksum line,
+ * so a torn slot.cfg never selects slot B.
+ *
+ * What this sector does NOT do: recompute the SHA-256 of the payload. The
+ * digest is verified by src/slotcfg.ts on the device before the rename, and
+ * this sector checks the structure that a torn write breaks. See README.
  */
 .code16
 .section .text
@@ -42,48 +55,79 @@ _start:
     int $0x13
     jc read_error
 
-    /* default: slot A */
-    movw $msg_a, %si
+    /* default: slot A (the banner string is loaded again at `banner`: the
+     * scan below uses %si for the sector pointer) */
     movw $1, slot_value
     movw $2, img_lba
 
-    /* scan slot.cfg for "slot_b_ok=1" at a line start (the count is the key
-     * length + 1, so the value byte is still inside the sector) */
-    movw $0x7e00, %di
-    movw $502, %cx
-scan:
-    pushw %si
-    pushw %cx
-    pushw %di
-    movw $key_b_ok, %si
-    movw $10, %cx
-    repe cmpsb
-    popw %di
-    popw %cx
-    popw %si
-    je check_value
-    incw %di
-    loop scan
-    jmp banner
+    /* ---- structural check of slot.cfg ---------------------------------- */
+    movw $0, has_cs           /* set by a well-formed trailing checksum line */
+    movw $0, b_ok_count       /* number of slot_b_ok=1 lines                 */
+    movw $0x7e00, %si
+line_loop:
+    movb (%si), %al
+    cmpb $0, %al
+    je lines_done
+    cmpb $'\n', %al
+    je next_line
+    /* A non-empty line: only the LAST non-empty line may be the checksum. */
+    movw $0, has_cs
 
-check_value:
-    cmpb $'1', 10(%di)
+    pushw %si
+    movw $key_b_ok, %di
+    call prefix
+    jc 1f
+    cmpb $'1', (%si)
+    jne 1f
+    incw b_ok_count
+1:
+    popw %si
+
+    pushw %si
+    movw $key_checksum, %di
+    call prefix
+    jc 2f
+    /* exactly 16 hex digits, then end of line */
+    movw $16, %cx
+3:
+    lodsb
+    call is_hex
+    jc 2f
+    loop 3b
+    lodsb
+    cmpb $0, %al
+    je 4f
+    cmpb $'\n', %al
+    jne 2f
+4:
+    movw $1, has_cs
+2:
+    popw %si
+
+next_line:
+    /* advance past the rest of this line */
+    lodsb
+    cmpb $0, %al
+    je lines_done
+    cmpb $'\n', %al
+    jne next_line
+    jmp line_loop
+
+lines_done:
+    movw $msg_a, %si
+    cmpw $1, has_cs
+    jne banner
+    cmpw $1, b_ok_count
     jne banner
     movw $msg_b, %si
     movw $2, slot_value
     movw $34, img_lba
 
 banner:
+    /* One banner, the slot that was decided. The slot metadata line (boot
+     * counts, rollback reason) is printed by the U-Boot selector instead
+     * (boot/uboot/boot.cmd), which has room for it. */
     call puts
-    movw $msg_meta, %si
-    call puts
-    movw $key_count_b, %si
-    call print_kv
-    movw $msg_space, %si
-    call puts
-    /* the rollback reason is only printed after a rollback */
-    movw $key_reason, %si
-    call print_kv
 
     /* load the slot image (SLOT_SECTORS sectors) at 0x1000:0000 */
     call load_slot
@@ -96,71 +140,46 @@ banner:
     ljmp *jump_ptr
 
 /*
- * find_key: %si points at a NUL-terminated "key=" string. Scans the slot.cfg
- * sector (0x7e00) for it and returns %di one past the key, carry clear.
- * Not found: carry set. The scan is bounded by the sector.
+ * prefix: %si points at a line, %di at a NUL-terminated key. Carry clear and
+ * %si one past the key when the line STARTS with it; carry set otherwise
+ * (%si unchanged on failure is not guaranteed - callers save it).
  */
-find_key:
-    movw $0x7e00, %di
-    movw $504, %cx
-0:
-    pushw %si
-    pushw %cx
+prefix:
     pushw %di
-    /* key length: up to the NUL, kept in %bp */
-    movw %si, %bx
-    xorw %bp, %bp
-2:
-    cmpb $0, (%bx)
-    je 3f
-    incw %bx
-    incw %bp
-    jmp 2b
-3:
-    movw %bp, %cx
-    /* repe cmpsb leaves ZF set when the whole key matched - test it before
-     * the pops, which do not touch flags but make the jump harder to read. */
-    repe cmpsb
-    je 4f
-    popw %di
-    popw %cx
-    popw %si
-    incw %di
-    loop 0b
-    stc
-    ret
-4:
-    popw %di
-    popw %cx
-    popw %si
-    addw %bp, %di             /* ...one past the key: at the value */
-    clc
-    ret
-
-/* print_kv: print "key=value" for the "key=" at %si (nothing when absent).
- * find_key leaves %di one past the key, i.e. at the value, so the label is
- * printed by walking %si up to (not including) the NUL and the value is then
- * printed from %di. */
-print_kv:
-    call find_key
-    jc 4f
-    pushw %di                 /* the value */
-    call puts                 /* the key, "key=", up to its NUL */
-    popw %si
-    /* a value ends at the end of its line */
 1:
-    movb (%si), %al
+    movb (%di), %al
     cmpb $0, %al
-    je 4f
-    cmpb $'\n', %al
-    je 4f
-    call putc
+    je 2f
+    cmpb (%si), %al
+    jne 3f
+    incw %di
     incw %si
     jmp 1b
-4:
+2:
+    popw %di
+    clc
+    ret
+3:
+    popw %di
+    stc
     ret
 
-
+/* is_hex: carry clear when %al is 0-9a-f, set otherwise. */
+is_hex:
+    cmpb $'0', %al
+    jb 1f
+    cmpb $'9', %al
+    jbe 2f
+    cmpb $'a', %al
+    jb 1f
+    cmpb $'f', %al
+    jbe 2f
+1:
+    stc
+    ret
+2:
+    clc
+    ret
 
 read_error:
     movw $msg_disk_error, %si
@@ -259,15 +278,13 @@ drive:      .byte 0
 slot_value: .word 1
 img_lba:    .word 2
 jump_ptr:   .word 0x0000, 0x1000
+has_cs:     .word 0
+b_ok_count: .word 0
 
 msg_a:      .asciz "Booting slot A\r\n"
 msg_b:      .asciz "Booting slot B\r\n"
-key_b_ok:   .ascii "slot_b_ok="
-key_count_b: .asciz "boot_count_b="
-key_reason: .asciz "rollback_reason="
-msg_meta:   .asciz "slot metadata: "
-msg_space:  .asciz " "
-msg_nl:     .asciz "\r\n"
+key_b_ok:   .asciz "slot_b_ok="
+key_checksum: .asciz "checksum="
 msg_disk_error: .asciz "disk read error\r\n"
 
 .org 510

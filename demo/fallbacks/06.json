@@ -1,8 +1,8 @@
 {
   "beat": 6,
-  "captured_at": "2026-12-12T00:26:33Z",
+  "captured_at": "2026-12-12T07:57:20Z",
   "ok": true,
-  "serial": "Booting slot A\r\nslot metadata: boot_count_b=1 rollback_reason=health_timeout\r\nQNX Neutrino 8.0.0  x86_64\r\n[slot image] startup-x86_64: pid 1\n[slot image] pps: /pps/relay/update\n[slot image] relayd: slot A image\nrelayd: ready\r\n",
+  "serial": "Booting slot A\n\nQNX Neutrino 8.0.0  x86_64\n[slot image] startup-x86_64: pid 1\n[slot image] pps: /pps/relay/update\n[slot image] relayd: slot A image\nrelayd: ready\npps /pps/relay/update: state=idle signature_status=NONE bytes_written=0 slot_b_ok=0\n\n$ relay status --slot-cfg work/device/slot.cfg\nslot_a_ok=1\nslot_b_ok=0\nactive_slot=A\nboot_count_a=1 boot_count_b=1\nlast_boot_result=rollback:health_timeout\nmanifest_hash=sha256:d41d438c379110c7f7b2c561b1f04f26c1b4549110791f8e022f48974280c13e\nsignature_status=PASS\nupdate_state=ready bytes_written=0\nlast_rollback_reason=health_timeout\nboot_info: slot=A rollback_reason=health_timeout boot_count_a=1 slot_a_ok=1\n(exit 0)\n",
   "source": "fallback",
   "status": {
     "active_slot": "A",

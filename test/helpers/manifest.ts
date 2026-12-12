@@ -55,14 +55,14 @@ export interface CliResult {
 
 /**
  * Run the real relay CLI as a user would:
- * `relay verify --manifest <m> --payload <p>`, through vite-node so the
- * TypeScript sources run unmodified. Exit codes are the CLI's own.
+ * `relay verify --manifest <m> --payload <p>`, through ./bin/relay (the shim
+ * that runs the TypeScript sources through vite-node). Exit codes are the
+ * CLI's own.
  */
 export function runRelayCli(args: string[]): CliResult {
-  const result = spawnSync(
-    process.execPath,
-    [join(repoRoot, 'node_modules', 'vite-node', 'vite-node.mjs'), join(repoRoot, 'bin', 'relay'), ...args],
-    { cwd: repoRoot, encoding: 'utf8' },
-  );
+  const result = spawnSync('bash', [join(repoRoot, 'bin', 'relay'), ...args], {
+    cwd: repoRoot,
+    encoding: 'utf8',
+  });
   return { status: result.status ?? 1, stdout: result.stdout ?? '', stderr: result.stderr ?? '' };
 }

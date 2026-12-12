@@ -9,16 +9,17 @@
  *
  * Restart is the same persistent QEMU boot disk: the selector reads slot.cfg
  * from the disk (LBA 1), never from the QEMU command line. The device's
- * slot.cfg - acked or not when the power went - is copied onto the disk
- * before the boot, so the restart sees exactly the metadata the power cut
- * left behind. After the boot, a fresh relayd starts on that slot.cfg and its
- * /pps/relay/update object is the relay status capture.
+ * slot.cfg - exactly as the power cut left it - is installed on the disk
+ * before the boot, and the disk is booted unchanged: the boot path decides,
+ * the harness only asserts what it expects. After the boot, a fresh relayd
+ * starts on that slot.cfg for the PPS capture, and the real `relay status`
+ * CLI is run on it as well.
  *
  * The 0/50/90 % targets are wall-clock points in a write, so a single kill can
  * land late. Attempts are retried - each slower than the last, to widen the
  * write window - until the target is actually hit; every attempt is kept.
  */
-import { execFile, spawn } from 'node:child_process';
+import { execFile, spawn, spawnSync } from 'node:child_process';
 import {
   appendFileSync,
   closeSync,
@@ -35,7 +36,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildSync } from 'esbuild';
 import { createRelayd } from '../../src/relayd';
-import { readSlotCfg, writeSlotCfg } from '../../src/slotcfg';
+import { bootSlotFrom, readSlotCfg, writeSlotCfg } from '../../src/slotcfg';
 import { FileSlotDevice } from '../../src/slotwriter';
 import { repoRoot } from './boot';
 
@@ -64,6 +65,8 @@ export interface Attempt {
   hitAt: number;
   /** True when the cut landed exactly on the target byte count. */
   hit: boolean;
+  /** Where this attempt's device state and captures were kept. */
+  dir: string;
   /** relayd log lines the device wrote before it died. */
   deviceLog: string[];
   /** slot_b_ok in the device's slot.cfg right after the cut. */
@@ -77,6 +80,8 @@ export interface Attempt {
   slotCfgText: string;
   /** What the restarted device reports over /pps/relay/update. */
   relay: RelayStatus;
+  /** stdout of the real `relay status --slot-cfg` CLI run on the post-cut slot.cfg. */
+  relayStatusCli: string;
 }
 
 export interface PowerFailRun {
@@ -129,8 +134,9 @@ function newDeviceDir(workDir: string, round: number): { dir: string; slotCfg: s
   mkdirSync(dir, { recursive: true });
   cpSync(join(repoRoot, 'keys'), join(dir, 'keys'), { recursive: true });
   const slotCfg = join(dir, 'slot.cfg');
-  // B is bootable now: the write takes that away before it starts, so a cut
-  // mid-write must never leave B bootable.
+  // B is bootable when the write starts (it was acked by an earlier update):
+  // the write clears that ack before streaming, so a cut mid-write must never
+  // leave B bootable - and the restart boots whatever slot.cfg really says.
   writeSlotCfg(slotCfg, {
     slot_a_ok: '1',
     slot_b_ok: '1',
@@ -250,12 +256,24 @@ function run(cmd: string, args: string[]): Promise<void> {
   });
 }
 
-/** Boot the persistent disk once; the serial log is the evidence, not the exit code. */
-function bootOnce(diskPath: string, serialPath: string): Promise<string> {
+/**
+ * Boot the persistent disk once; the serial log is the evidence, not the
+ * exit code.
+ *
+ * The expected banner is the one the disk's OWN slot.cfg selects, through the
+ * boot rule (bootSlotFrom). It is an assertion, never a write: the restart
+ * boots exactly the metadata the power cut left, so if the cut had kept B
+ * bootable the serial would say 'Booting slot B' and smoke_boot.sh would
+ * fail - that failure is the bug the harness is looking for, not something
+ * it forces away.
+ */
+function bootOnce(diskPath: string, serialPath: string, slotCfgPath: string): Promise<string> {
+  const slotCfgSector = readFileSync(diskPath).subarray(512, 1024).toString('latin1').replace(/\0+$/, '');
+  const expected = bootSlotFrom(slotCfgSector);
   return new Promise((resolve, reject) => {
     execFile(
       'bash',
-      [join(repoRoot, 'scripts', 'smoke_boot.sh'), serialPath, '0'],
+      [join(repoRoot, 'scripts', 'smoke_boot.sh'), serialPath, expected],
       {
         cwd: repoRoot,
         env: {
@@ -266,8 +284,6 @@ function bootOnce(diskPath: string, serialPath: string): Promise<string> {
         },
       },
       () => {
-        // Non-zero when the disk's slot.cfg selects B - a legitimate outcome
-        // here (that would be the bug); the serial log says which slot booted.
         try {
           resolve(readFileSync(serialPath, 'utf8'));
         } catch (err) {
@@ -278,13 +294,24 @@ function bootOnce(diskPath: string, serialPath: string): Promise<string> {
   });
 }
 
+/** Run the real `relay status` CLI (through vite-node) on a slot.cfg. */
+function relayStatusCli(slotCfgPath: string): string {
+  const result = spawnSync(
+    process.execPath,
+    [join(repoRoot, 'node_modules', 'vite-node', 'vite-node.mjs'), join(repoRoot, 'bin', 'relay'), 'status', '--slot-cfg', slotCfgPath],
+    { cwd: repoRoot, encoding: 'utf8' },
+  );
+  return `${result.stdout ?? ''}${result.stderr ?? ''}`;
+}
+
 async function restart(
   diskPath: string,
   dir: string,
   serialPath: string,
   round: number,
-): Promise<Pick<Attempt, 'serial' | 'slotCfgVerified' | 'slotCfgText' | 'relay'>> {
-  const serial = await bootOnce(diskPath, serialPath);
+): Promise<Pick<Attempt, 'serial' | 'slotCfgVerified' | 'slotCfgText' | 'relay' | 'relayStatusCli'>> {
+  const serial = await bootOnce(diskPath, serialPath, join(dir, 'slot.cfg'));
+  const cli = relayStatusCli(join(dir, 'slot.cfg'));
   const verified = readSlotCfg(join(dir, 'slot.cfg'));
   const slotCfgText = existsSync(join(dir, 'slot.cfg')) ? readFileSync(join(dir, 'slot.cfg'), 'utf8') : '';
 
@@ -301,6 +328,10 @@ async function restart(
   writeFileSync(
     join(dir, `status-${round}.log`),
     [
+      ...cli
+        .split('\n')
+        .filter((line) => line !== '')
+        .map((line) => `relay_status ${line}`),
       `state=${relay.state}`,
       `signature_status=${relay.signature_status}`,
       `bytes_written=${relay.bytes_written}`,
@@ -318,7 +349,7 @@ async function restart(
     ].join('\n') + '\n',
   );
 
-  return { serial, slotCfgVerified: verified.ok, slotCfgText, relay };
+  return { serial, slotCfgVerified: verified.ok, slotCfgText, relay, relayStatusCli: cli };
 }
 
 export interface PowerFailOptions {
@@ -383,12 +414,9 @@ export async function powerFailAt(target: number, options: PowerFailOptions = {}
       closeSync(dirFd);
     }
 
-    // Restart: the disk carries exactly the metadata the cut left behind.
-    await run('bash', [
-      join(repoRoot, 'scripts', 'set_slot_cfg.sh'),
-      diskPath,
-      afterCut.cfg.slot_b_ok === '1' ? '1' : '0',
-    ]);
+    // Restart: the device's slot.cfg - exactly as the cut left it - is what
+    // the disk carries. Nothing is rewritten to a convenient value first.
+    await run('bash', [join(repoRoot, 'scripts', 'install_slot_cfg.sh'), diskPath, slotCfg]);
     const restarted = await restart(diskPath, dir, serialPath, round);
 
     attempts.push({
@@ -397,6 +425,7 @@ export async function powerFailAt(target: number, options: PowerFailOptions = {}
       delayMs,
       hitAt,
       hit: hitAt === target && hitAt < payloadSize(),
+      dir,
       deviceLog: log,
       slotBokAfterCut: afterCut.cfg.slot_b_ok,
       persistedBytes: afterCut.cfg.bytes_written ?? '0',

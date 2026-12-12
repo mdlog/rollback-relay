@@ -12,7 +12,8 @@
  *
  * Exit: 0 when every beat passed and the run stayed under 90 s, 1 otherwise.
  */
-import { mkdirSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DEMO_BUDGET_MS, runDemo, type DemoMode } from '../src/demo';
 import { createLiveDemoDeps } from '../test/helpers/demo-env';
@@ -41,8 +42,9 @@ async function main(): Promise<number> {
   const mode = (capture !== undefined ? 'capture' : (flag(args, 'mode') ?? 'live')) as DemoMode;
   const beats = capture ?? beatList(flag(args, 'beats'));
 
-  const workDir = join(outDir, 'work');
-  mkdirSync(workDir, { recursive: true });
+  // A fresh work dir per run: the device state (slot.cfg, slot image, keys)
+  // must not leak from an earlier run into this one.
+  const workDir = mkdtempSync(join(tmpdir(), 'rollback-relay-demo-'));
   const deps = createLiveDemoDeps(workDir);
   const run = await runDemo(deps, { mode, outDir, ...(beats !== undefined ? { beats } : {}) });
 

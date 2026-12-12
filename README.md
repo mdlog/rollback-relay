@@ -25,9 +25,15 @@ The slot image (`boot/target.c`) stands in for the QNX startup + `relayd` boot:
 it prints the QNX boot banner, the slot it was loaded as, and `relayd: ready`,
 then exits QEMU through the test-exit device.
 
-`boot/` is a local boot-chain fixture. `stage1.S` is the U-Boot selector's
-stand-in; `target/qnx/aa.build` is the QNX 8.0 SDP target recipe for the same
-slot image source (the SDP is not installed on this machine).
+**The QEMU guest is not QNX.** `boot/target.c` is a 16-bit freestanding fixture
+that prints a QNX-style banner; the QNX 8.0 SDP is not installed on this
+machine, so `target/qnx/aa.build` (the real SDP recipe for the same source)
+cannot be built here. `stage1.S` is a stand-in for the U-Boot selector, and
+U-Boot itself is not executed on the QEMU path: `boot/uboot/boot.cmd` is
+exercised by a test interpreter of the U-Boot command subset it uses
+(`test/helpers/uboot-script.ts`). `mkimage` is not installed either, so
+`scripts/build_uboot_selector.sh` fails loudly instead of pretending to
+produce a U-Boot script image.
 
 ## Slot selector (S2)
 
@@ -56,9 +62,18 @@ while the QEMU argv stays identical.
   safe default: slot A.
 
 `boot/uboot/boot.cmd` applies the same rule on the boot path: a `slot.cfg`
-without a full 16-digit checksum is ignored (`slot_b_ok` forced to 0) and
-U-Boot prints `Booting slot A`. Nothing repairs the file at boot - the stale
-`slot.cfg.tmp` from an interrupted write is simply unlinked.
+without a checksum line is ignored (`slot_b_ok` forced to 0) and U-Boot prints
+`Booting slot A`. Nothing repairs the file at boot - the stale `slot.cfg.tmp`
+from an interrupted write is simply unlinked.
+
+The 512-byte boot sector (`boot/stage1.S`) checks slot.cfg **structurally**:
+a key only counts at the start of its line, `slot_b_ok=1` must appear exactly
+once, and the last non-empty line must be `checksum=<16 hex>`. A torn write
+loses the tail of the file - the checksum line - so a torn slot.cfg never
+selects B. It does not recompute the SHA-256: that is done by `src/slotcfg.ts`
+on the device before the rename (and the U-Boot script only checks that a
+checksum line is present). Neither is a full digest check in the bootloader;
+the digest is the device's check.
 
 The power-loss test (`test/slotcfg`) rewrites `slot.cfg` in a child process
 and SIGKILLs it 100 times at random points, then verifies the checksum on
@@ -110,10 +125,15 @@ after the full write is re-verified (S6).
 The `relay` CLI (`src/cli.ts`, entry point `bin/relay`) runs the same
 verifier on the host: `relay verify --manifest <m> --payload <p>` exits 0 on
 PASS, 1 on FAIL with `attestation mismatch`, 2 on usage errors; `relay push`
-writes to `/pps/relay/update` through an in-process relayd; `relay sign`
-signs with a private key file you manage; `relay status` prints `slot.cfg`
-(active slot, manifest hash, signature status, boot counts, update state and
-the last rollback reason).
+writes to `/pps/relay/update` through an in-process relayd and prints every
+`bytes_written` progress line; `relay sign` signs with a private key file you
+manage; `relay status` prints `slot.cfg` (active slot, manifest hash,
+signature status, boot counts, update state and the last rollback reason).
+
+`bin/relay` is a bash shim: it runs the TypeScript sources through the local
+vite-node (`bin/relay.ts` is the entry), because plain `node` cannot import
+`.ts` on every supported Node version. On a QNX target the CLI is compiled
+ahead of time.
 
 `relay attest --fleet <dir> [--json]` reads one AttestationRecord per device
 (`<device_id>.json`) plus `rollback.log` and prints the fleet report as
@@ -140,15 +160,26 @@ bad-signature, incomplete-write).
   late: each attempt is retried on a slower device (a pause before every
   chunk) until the target is actually hit, and every attempt is kept;
 - restart is the same persistent QEMU disk: the `slot.cfg` the cut left
-  behind is what the selector reads, and the serial log plus a `status-N.log`
-  (relay status, `slot.cfg` lines, serial) are kept per attempt.
+  behind is installed on the disk unchanged and the disk is booted - the
+  expected banner is *derived* from that slot.cfg, never forced. The serial
+  log plus a `status-N.log` (the real `relay status` CLI output, the
+  restarted relayd's PPS status, `slot.cfg` lines, serial) are kept per
+  attempt.
 
-Each accepted attempt asserts `Booting slot A` on serial, relay status
-`incomplete_write`, `slot_b_ok=0`, and a `slot.cfg` that still verifies - no
-manual fsck and no reflash. relayd persists `update_state`, `bytes_written`
-and `signature_status` to `slot.cfg` (`persistProgress`), so a device that
-starts with a non-final `update_state` reports `incomplete_write` instead of
+Each accepted attempt asserts `Booting slot A` on serial (because the ack was
+really gone), relay status `incomplete_write` from the restarted relayd,
+`slot_b_ok=0`, and a `slot.cfg` that still verifies - no manual fsck and no
+reflash. relayd persists `update_state`, `bytes_written` and
+`signature_status` to `slot.cfg` (`persistProgress`), so a device that starts
+with a non-final `update_state` reports `incomplete_write` instead of
 pretending the update never happened.
+
+The device is the writer process on the host (relayd, a disk-backed slot and
+slot.cfg), not the QEMU guest: the power cut is a SIGKILL of that process,
+and the QEMU boot is the *restart* that proves what the persisted metadata
+selects. The image is 4 KiB and the writer is slowed on purpose so the cut
+can land on an exact byte count; the retry loop above is the honest part of
+that.
 
 ## The demo (S10)
 
@@ -163,7 +194,7 @@ npx vite-node scripts/demo.ts --capture 1,2,3 # play live and save the fallback 
 The seven steps: boot A with the signed manifest accepted, push the good
 manifest to B over PPS with `bytes_written` progress, cut the power at 50 %
 of the B write and boot A with `incomplete_write`, reject a bad-signature
-manifest and stay on A, boot the verified B with the 1 s heartbeat running,
+manifest and stay on A, boot the verified B while relayd is beating,
 roll back after exactly 3 missed heartbeats, then attest the fleet. One run
 takes a few seconds (the budget is 90 s) and writes `serial.log`, `demo.md`
 and `demo.json`.
@@ -174,12 +205,29 @@ step fails at the venue, its recording is played instead and labeled as such
 in the artifact - a replay is never presented as a live step. `--capture`
 only ever saves a real capture: a failing step aborts the capture.
 
-**The single-device limitation, stated up front.** There is one live QEMU device
-in this demo. The fleet attestation therefore has exactly one live
-record; the bad-signature and incomplete-write records are replay captures
-labeled `source: replay` in both the Markdown and the JSON. The report is a
-CLI, not a fleet server or dashboard; the signer is a checked-in dev key; the
-boot chain is the local QEMU fixture, not Raspberry Pi hardware.
+**The limitations, stated up front** (they are in every artifact, see
+`DEMO_LIMITATIONS`):
+
+- the QEMU guest is **not QNX**: it is the 16-bit fixture in `boot/target.c`
+  that prints a QNX-style banner, and U-Boot is not executed on the QEMU path;
+- there is **one live QEMU device**, so the fleet attestation has exactly one
+  live record; the bad-signature and incomplete-write records are replay
+  captures labeled `source: replay` in both the Markdown and the JSON;
+- the report is a CLI, not a fleet server or dashboard;
+- the signer is a per-run dev ed25519 key (the checked-in `keys/signer.pub` has
+  no private half); production would use an HSM;
+- HAM is the supervisor in `src/ham.ts` on a fake clock, not the QNX HAM
+  process, and the boot chain is the local QEMU fixture, not Raspberry Pi
+  hardware.
+
+Every beat drives a real module or the real CLI: the console lines showing
+`relay push`, `relay status`, `relay rollback` and `relay attest` are the
+actual output of `bin/relay` run through vite-node - including the HAM
+rollback in step 6, which is the CLI, not a string. Boots are never pre-forced:
+the demo installs the device's slot.cfg on the disk and the expected banner is
+derived from it with the boot rule. The heartbeat in step 5 runs at a short
+period so the demo is quick; the 1 s period is proven with a fake clock in
+`test/ham-rollback`.
 
 The demo is the real slice of the product: it drives relayd and its PPS
 object, the manifest verifier, HAM, the slot state store and the attestation
@@ -199,19 +247,25 @@ npx vitest run test/manifest     # acceptance: SHA-256 + ed25519 verifier
 npx vitest run test/power-fail   # acceptance: power cut at 0/50/90 %, restart
 npx vitest run test/cli         # acceptance: status/rollback/attest + p95 benchmark
 npx vitest run test/demo        # acceptance: the 7-step demo, fallbacks, no mock data
+npx vitest run                  # everything
 ```
 
 Scripts:
 
-- `scripts/smoke_boot.sh <serial.log> <slot_b_ok>` - build (or reuse) the disk,
-  boot QEMU, wait for `relayd: ready`, assert `Booting slot A|B` and
-  `relayd: ready`. With `ROLLBACK_RELAY_REBUILD_DISK=0` it reboots an existing
-  disk image after rewriting `slot.cfg` in place.
-- `scripts/build_boot_disk.sh <out.img> [slot_b_ok]` - assemble the boot disk.
-- `scripts/set_slot_cfg.sh <disk.img> <slot_b_ok>` - rewrite `slot.cfg` (LBA 1)
-  on an existing disk, as an A/B update does on a device.
+- `scripts/smoke_boot.sh <serial.log> <expected_slot>` - build (or reuse) the
+  disk, boot QEMU, wait for `relayd: ready`, assert `Booting slot <expected>`
+  and `relayd: ready`. The expected slot is an assertion of what the disk's
+  slot.cfg selects, never a write: with `ROLLBACK_RELAY_REBUILD_DISK=0` the
+  disk is rebooted exactly as it is.
+- `scripts/build_boot_disk.sh <out.img> [slot_b_ok]` - assemble the boot disk
+  (slot.cfg with a checksum line, as relayd writes it).
+- `scripts/install_slot_cfg.sh <disk.img> <slot.cfg>` - copy a device's
+  slot.cfg onto LBA 1, unchanged (this is what a reboot of the demo does).
+- `scripts/set_slot_cfg.sh <disk.img> <slot_b_ok>` - change one flag on an
+  existing disk. A scenario setup tool, not part of the boot path.
 - `scripts/build_slot_image.sh <out.bin>` - build one slot image.
 - `scripts/build_uboot_selector.sh <out.img>` - compile `boot/uboot/boot.cmd`
-  to a U-Boot script image with `mkimage`.
+  to a U-Boot script image with `mkimage` (fails when it is not installed).
 
-Requirements: `qemu-system-x86_64`, `gcc`, `as`, `ld`, `python3`, Node 20+.
+Requirements: `qemu-system-x86_64`, `gcc`, `as`, `ld`, `python3`, Node 20+
+(optional: `mkimage` from u-boot-tools for the U-Boot script image).

@@ -3,28 +3,32 @@
  *
  * One `runDemo` call plays the demo path from BUILD_PLAN:
  *
- *   1 boot QEMU into slot A; serial shows "Booting slot A" and the signed
- *     manifest is accepted
- *   2 push the good manifest to slot B over /pps/relay/update; show the
- *     bytes_written progress of the write
+ *   1 boot QEMU into slot A; serial shows "Booting slot A" and the slot's
+ *     relayd serves a signed manifest on /pps/relay/update with PASS
+ *   2 push the good manifest to slot B over PPS; bytes_written progresses
  *   3 cut the power at 50 % of the B write, restart; serial shows
- *     "Booting slot A" and the relay status is incomplete_write
- *   4 push a bad-signature manifest; relayd says "attestation mismatch",
- *     slot_b_ok stays 0 and the next boot is A
- *   5 push the good manifest again; B boots and relayd starts the 1 s
- *     heartbeat
+ *     "Booting slot A" and `relay status` reports incomplete_write
+ *   4 boot the state the cut left, push a bad-signature manifest; relayd
+ *     says "attestation mismatch", slot_b_ok stays 0 and the next boot is A
+ *   5 push the good manifest again; B boots and B's relayd keeps beating (a
+ *     short period here - the 1 s period is proven by test/ham-rollback)
  *   6 stop the heartbeat; after exactly 3 misses HAM runs
- *     relay rollback --reason=health_timeout; the next boot is A with the
- *     reason and the boot count
+ *     `relay rollback --reason=health_timeout`; the next boot is A
  *   7 attest the fleet: Markdown + JSON, replay records labeled
  *
- * This is the REAL slice of the product: every beat drives the same modules
- * the device uses - relayd and its PPS object, the manifest verifier, HAM,
- * the slot state store, the attestation report. Only the environment is
- * injected (`DemoDeps`): booting QEMU and cutting the power belong to the
- * host harness. Nothing here reads a mock-data module: the inputs are the
- * device's own slot.cfg and the labeled replay captures saved earlier (see
- * findMockDataImports, which the demo test runs over the whole repo).
+ * What is real here, and what is not - because the honest limit is the point:
+ *
+ * - every beat drives the product's own modules: relayd and its PPS object,
+ *   the manifest verifier, HAM, the slot state store, the attestation report;
+ * - every console line that shows a CLI command is the CLI's real output:
+ *   `relay push`, `relay status`, `relay rollback` and `relay attest` are run
+ *   through bin/relay (vite-node) and their stdout is what the beat shows;
+ * - booting QEMU and cutting the power belong to the host harness, injected
+ *   through DemoDeps (see test/helpers/demo-env.ts);
+ * - the QEMU guest is NOT QNX: it is the 16-bit fixture in boot/target.c that
+ *   prints a QNX-style banner, and U-Boot is not executed on the QEMU path
+ *   (boot/uboot/boot.cmd is exercised by its own test). This is stated in
+ *   DEMO_LIMITATIONS and in every artifact.
  *
  * Every beat also has a fallback recording (demo/fallbacks/<beat>.json),
  * captured from a real run and labeled `source: fallback`. If a live step
@@ -34,6 +38,8 @@
  * One run writes three artifacts: serial.log (the console evidence of every
  * boot), demo.md and demo.json. The whole run has a 90 s budget.
  */
+import { spawnSync } from 'node:child_process';
+import { generateKeyPairSync } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import {
@@ -45,18 +51,12 @@ import {
 } from './attestation';
 import { recordBoot } from './boothistory';
 import { HEARTBEAT_MISS_LIMIT, HamSupervisor } from './ham';
-import { imageHash, verifyManifest } from './manifest';
+import { formatManifest, imageHash, keyIdFor, signManifest } from './manifest';
 import { PPS_UPDATE_PATH, type PpsAttributes } from './pps';
 import { HEARTBEAT_MS, createRelayd, type Relayd } from './relayd';
-import { readSlotCfg, writeSlotCfg } from './slotcfg';
+import { bootSlotFrom, readSlotCfg, writeSlotCfg } from './slotcfg';
 import { FileSlotDevice, DEFAULT_SLOT_SIZE } from './slotwriter';
-import {
-  activeSlot,
-  appendRollbackEvent,
-  bootCount,
-  readRollbackLog,
-  rollback,
-} from './slotstate';
+import { activeSlot, bootCount, readRollbackLog, rollback } from './slotstate';
 
 /** Wall-time budget of the whole 7-step demo. */
 export const DEMO_BUDGET_MS = 90_000;
@@ -69,15 +69,15 @@ export const FALLBACK_DIR = 'demo/fallbacks';
 
 /**
  * What the demo does NOT prove, stated in every artifact. The honest limit
- * matters more than the polish: there is one live QEMU device here, so the
- * "fleet" report has exactly one live record and the rest are labeled
- * replays.
+ * matters more than the polish: there is one live QEMU device here, the guest
+ * is a fixture and not QNX, and the fleet report has exactly one live record.
  */
 export const DEMO_LIMITATIONS = [
+  'the QEMU guest is NOT QNX: boot/target.c is a 16-bit fixture that prints a QNX-style banner (QNX SDP is not installed here); U-Boot is not executed on the QEMU path - boot/uboot/boot.cmd runs under its own test interpreter',
   'one live QEMU device: the fleet attestation has exactly 1 live record; the other records are replay captures labeled source: replay',
   'the fleet report is a CLI (Markdown + JSON), not a fleet server or dashboard',
-  'the signer is the checked-in dev ed25519 key; production would keep it in an HSM',
-  'the boot chain is the local QEMU fixture (stage1.S + U-Boot script), not Raspberry Pi hardware',
+  'the signer is a per-run dev ed25519 key pinned in a temp dir (the checked-in keys/signer.pub has no private half); production would keep it in an HSM',
+  'HAM here is the supervisor in src/ham.ts on a fake clock, not the QNX HAM process; the boot chain is the local QEMU fixture, not Raspberry Pi hardware',
 ];
 
 export interface DemoBeat {
@@ -91,7 +91,7 @@ export const DEMO_BEATS: readonly DemoBeat[] = [
   { id: 2, title: 'push the signed manifest to slot B over PPS with progress' },
   { id: 3, title: 'cut the power at 50 % of the B write and boot A again' },
   { id: 4, title: 'reject a bad-signature manifest and stay on A' },
-  { id: 5, title: 'boot the verified B and start the 1 s heartbeat' },
+  { id: 5, title: 'boot the verified B and start the heartbeat' },
   { id: 6, title: 'HAM rolls back after exactly 3 missed heartbeats' },
   { id: 7, title: 'attest the fleet: Markdown + JSON with replays labeled' },
 ];
@@ -112,6 +112,10 @@ export interface PowerFailCapture {
   serial: string;
   /** What the restarted device reports over /pps/relay/update. */
   relay: { state: string; slot_b_ok: string };
+  /** The device slot.cfg exactly as the power cut left it. */
+  slotCfgPath: string;
+  /** True when that slot.cfg still verifies (checksum intact). */
+  slotCfgVerified: boolean;
 }
 
 /**
@@ -119,14 +123,20 @@ export interface PowerFailCapture {
  * the host harness (test/helpers/demo-env.ts) provides these.
  */
 export interface DemoDeps {
-  /** Repository root: manifests, keys and the replay captures live here. */
+  /** Repository root: manifests and the replay captures live here. */
   root: string;
-  /** Scratch directory of this run (device state, attestations, artifacts). */
+  /** Scratch directory of this run (device state, keys, attestations, artifacts). */
   workDir: string;
-  /** Boot QEMU on a persistent disk, optionally installing a device slot.cfg first. */
-  boot: (slotBok: 0 | 1, slotCfgPath?: string) => BootCapture;
+  /**
+   * Boot QEMU on a persistent disk with the given device slot.cfg installed.
+   * The expected banner is derived from that slot.cfg - the boot never
+   * rewrites it.
+   */
+  boot: (slotCfgPath: string) => BootCapture;
   /** Cut the power at `fraction` of the B write, restart, and report the capture. */
   powerFail: (fraction: number) => Promise<PowerFailCapture>;
+  /** Make the post-cut state the device state (the following boots see it). */
+  applyPowerFail: (capture: PowerFailCapture) => void;
 }
 
 export type DemoMode = 'live' | 'fallback' | 'capture';
@@ -225,6 +235,42 @@ export function writeFallback(root: string, outcome: BeatOutcome): string {
 }
 
 // ---------------------------------------------------------------------------
+// The real CLI
+// ---------------------------------------------------------------------------
+
+/** One run of the real relay CLI (bin/relay, through vite-node). */
+export interface CliRun {
+  argv: string[];
+  status: number;
+  stdout: string;
+  stderr: string;
+}
+
+/** The command line as the console shows it. */
+export function cliLine(argv: string[], root: string): string {
+  return `$ relay ${argv
+    .map((arg) => {
+      const rel = relative(root, arg);
+      return rel.startsWith('..') || arg.startsWith('--') || !arg.includes('/') ? arg : rel;
+    })
+    .join(' ')}`;
+}
+
+/**
+ * The console block of a CLI run: the command, then its real output.
+ *
+ * `workDir` is the run's scratch directory: it is shown as `work/` so a
+ * checked-in recording never names a temp path from the machine that made it.
+ */
+export function cliBlock(run: CliRun, root: string, workDir?: string): string[] {
+  const out = `${run.stdout}${run.stderr}`.replace(/\n+$/, '');
+  const lines = [cliLine(run.argv, root), ...(out === '' ? [] : out.split('\n')), `(exit ${run.status})`];
+  return workDir === undefined
+    ? lines
+    : lines.map((line) => line.split(workDir).join('work'));
+}
+
+// ---------------------------------------------------------------------------
 // The demo device: one slot.cfg and one candidate slot, used by beats 2, 4-7
 // ---------------------------------------------------------------------------
 
@@ -319,10 +365,53 @@ interface BeatCapture {
 interface BeatContext {
   deps: DemoDeps;
   device: DemoDevice;
+  /** Manifest and payload of the good update (signed by the run's dev key). */
   good: string;
+  /** The same manifest with its signature corrupted. */
   bad: string;
   payload: string;
   keyDir: string;
+  /** Scratch dir of this run (manifests, CLI output). */
+  workDir: string;
+  /** Run the real relay CLI with these arguments. */
+  relay: (args: string[]) => CliRun;
+}
+
+/**
+ * The manifests the demo pushes, signed for this run.
+ *
+ * keys/signer.pub is pinned but has no private half in the repo, so the run
+ * generates a throwaway ed25519 pair, pins its public half in the run's key
+ * dir and signs the good manifest with it. The bad manifest is the same
+ * document with one base64 character of its signature changed: it parses,
+ * names a pinned key, and only the signature check can reject it.
+ */
+function prepareManifests(deps: DemoDeps): { good: string; bad: string; keyDir: string; payload: string } {
+  const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+  const keyDir = join(deps.workDir, 'keys');
+  mkdirSync(keyDir, { recursive: true });
+  writeFileSync(join(keyDir, 'dev.pub'), publicKey.export({ type: 'spki', format: 'pem' }));
+
+  const payloadPath = join(deps.root, 'manifests', 'slot_b.img');
+  const payload = readFileSync(payloadPath);
+  const signed = signManifest(
+    {
+      image_hash: imageHash(payload),
+      signer_key_id: keyIdFor(publicKey),
+      slot: 'B',
+      timestamp: '2026-12-12T00:00:00Z',
+      version: 1,
+    },
+    privateKey,
+  );
+  const good = join(deps.workDir, 'good.json');
+  writeFileSync(good, formatManifest(signed));
+
+  const first = signed.ed25519_signature[0];
+  const tampered = { ...signed, ed25519_signature: (first === 'A' ? 'B' : 'A') + signed.ed25519_signature.slice(1) };
+  const bad = join(deps.workDir, 'bad-signature.json');
+  writeFileSync(bad, formatManifest(tampered));
+  return { good, bad, keyDir, payload: payloadPath };
 }
 
 /** The slot a serial log says booted, if any. */
@@ -331,16 +420,20 @@ function serialSlot(serial: string): 'A' | 'B' | undefined {
   return match === null ? undefined : (match[1] as 'A' | 'B');
 }
 
+/** The `key=value` field of a CLI output, e.g. update_state=incomplete_write. */
+function cliField(run: CliRun, key: string): string | undefined {
+  return new RegExp(`(?:^|\\n)${key}=(\\S+)`).exec(run.stdout)?.[1];
+}
+
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 async function beat1(ctx: BeatContext): Promise<BeatCapture> {
-  const boot = ctx.deps.boot(0);
-  const outcome = verifyManifest(readFileSync(ctx.good, 'utf8'), {
-    payload: readFileSync(ctx.payload),
-    keyDir: ctx.keyDir,
-  });
+  const boot = ctx.deps.boot(ctx.device.slotCfg);
+  // The slot's own relayd serves the update object: that is where the
+  // manifest is accepted or rejected, not in this host process.
+  const push = ctx.device.push(ctx.deps.root, ctx.keyDir, ctx.good, ctx.payload);
   const slot = serialSlot(boot.serial);
   // The slot is never a launcher argument: the QEMU argv must not carry one.
   const slotArg = boot.qemuArgs.find((arg) => /^slot/i.test(arg));
@@ -348,23 +441,32 @@ async function beat1(ctx: BeatContext): Promise<BeatCapture> {
     serial: boot.serial,
     status: {
       serial_slot: slot ?? 'none',
-      signature_status: outcome.ok ? 'PASS' : 'FAIL',
-      signer_key: outcome.ok ? outcome.keyId : 'none',
-      manifest: relative(ctx.deps.root, ctx.good),
+      pps_object: PPS_UPDATE_PATH,
+      pps_state: push.state,
+      signature_status: push.signatureStatus,
+      // The run's own signed manifest: named by what it is, never by a temp path.
+      manifest: 'good.json (signed for this run)',
       qemu_slot_argument: slotArg ?? 'none',
     },
-    ok: slot === 'A' && outcome.ok && slotArg === undefined,
+    ok: slot === 'A' && push.state === 'ready' && push.signatureStatus === 'PASS' && slotArg === undefined,
   };
 }
 
 async function beat2(ctx: BeatContext): Promise<BeatCapture> {
   const push = ctx.device.push(ctx.deps.root, ctx.keyDir, ctx.good, ctx.payload);
   const cfg = readSlotCfg(ctx.device.slotCfg).cfg;
+  // The same push through the real CLI, on a copy of the device state.
+  const cliDir = join(ctx.workDir, 'beat2');
+  mkdirSync(cliDir, { recursive: true });
+  const cliCfg = join(cliDir, 'slot.cfg');
+  writeSlotCfg(cliCfg, { slot_a_ok: '1', slot_b_ok: '0', active_slot: 'A', boot_count_a: '1', boot_count_b: '0', last_boot_result: 'ok' });
+  const cli = ctx.relay(['push', '--slot', 'B', '--manifest', ctx.good, '--payload', ctx.payload, '--slot-cfg', cliCfg, '--root', ctx.deps.root, '--key-dir', ctx.keyDir]);
+  const cliProgress = cli.stdout.split('\n').filter((line) => line.startsWith('progress bytes_written='));
   return {
     console: [
-      `$ relay push --slot B --manifest manifests/good.json`,
-      ...push.log,
+      ...cliBlock(cli, ctx.deps.root, ctx.workDir),
       `pps ${PPS_UPDATE_PATH}: state=${push.state} signature_status=${push.signatureStatus} bytes_written=${push.bytesWritten}`,
+      `progress published: ${push.progress.join(',')}`,
     ],
     status: {
       pps_object: PPS_UPDATE_PATH,
@@ -372,6 +474,8 @@ async function beat2(ctx: BeatContext): Promise<BeatCapture> {
       signature_status: push.signatureStatus,
       bytes_written: push.bytesWritten,
       progress: push.progress.join(','),
+      cli_exit: String(cli.status),
+      cli_progress_lines: String(cliProgress.length),
       slot_b_ok: cfg.slot_b_ok,
       manifest_hash: cfg.manifest_hash ?? 'none',
     },
@@ -379,38 +483,62 @@ async function beat2(ctx: BeatContext): Promise<BeatCapture> {
       push.state === 'ready' &&
       push.signatureStatus === 'PASS' &&
       cfg.slot_b_ok === '1' &&
-      push.progress.length > 1,
+      push.progress.length > 1 &&
+      cli.status === 0 &&
+      cliProgress.length > 1,
   };
 }
 
 async function beat3(ctx: BeatContext): Promise<BeatCapture> {
   const cut = await ctx.deps.powerFail(0.5);
+  // The post-cut state becomes the device state: beat 4 boots it.
+  ctx.deps.applyPowerFail(cut);
+  // `relay status` is the real CLI, on a copy of the slot.cfg the cut left:
+  // the CLI only reads, but the device state stays exactly as the cut left it.
+  const cliDir = join(ctx.workDir, 'beat3');
+  mkdirSync(cliDir, { recursive: true });
+  const cliCfg = join(cliDir, 'slot.cfg');
+  copyFileSync(cut.slotCfgPath, cliCfg);
+  const status = ctx.relay(['status', '--slot-cfg', cliCfg]);
   const slot = serialSlot(cut.serial);
+  const cliState = cliField(status, 'update_state');
+  // The artifact names the slot.cfg by what it is, not by a temp path from
+  // the machine that captured it.
+  const statusLines = cliBlock(status, ctx.deps.root, ctx.workDir);
+  statusLines[0] = statusLines[0].replace(cliCfg, 'slot.cfg (as the power cut left it)');
   return {
-    serial: cut.serial,
+    serial: `${cut.serial}\n${statusLines.join('\n')}\n`,
     status: {
       target_bytes: String(cut.targetBytes),
       hit_at: String(cut.hitAt),
       serial_slot: slot ?? 'none',
       relay_state: cut.relay.state,
+      cli_update_state: cliState ?? 'none',
       slot_b_ok: cut.relay.slot_b_ok,
+      slot_cfg_verified: String(cut.slotCfgVerified),
       repair: 'none (no fsck, no reflash)',
     },
     ok:
       slot === 'A' &&
       cut.hitAt === cut.targetBytes &&
       cut.relay.state === 'incomplete_write' &&
-      cut.relay.slot_b_ok === '0',
+      // The CLI reports the update as unfinished - the exact state word
+      // depends on where the cut landed (verifying / writing / incomplete).
+      cliState !== undefined &&
+      cliState !== 'idle' &&
+      cliState !== 'ready' &&
+      cut.relay.slot_b_ok === '0' &&
+      cut.slotCfgVerified,
   };
 }
 
 async function beat4(ctx: BeatContext): Promise<BeatCapture> {
-  // B is acked from step 2: a rejected manifest must take the ack away.
+  // The device state is what the earlier beats left: B was acked by beat 2.
   const before = readSlotCfg(ctx.device.slotCfg).cfg.slot_b_ok;
   const push = ctx.device.push(ctx.deps.root, ctx.keyDir, ctx.bad, ctx.payload);
   const after = readSlotCfg(ctx.device.slotCfg).cfg.slot_b_ok;
   const mismatch = push.log.some((line) => line.includes('attestation mismatch'));
-  const boot = ctx.deps.boot(0, ctx.device.slotCfg);
+  const boot = ctx.deps.boot(ctx.device.slotCfg);
   const slot = serialSlot(boot.serial);
   return {
     serial: boot.serial,
@@ -434,36 +562,51 @@ async function beat4(ctx: BeatContext): Promise<BeatCapture> {
 
 async function beat5(ctx: BeatContext): Promise<BeatCapture> {
   let heartbeats = 0;
-  // A short period so the demo does not wait a second per beat: the period
-  // relayd promises on a device is HEARTBEAT_MS (1 s) and that is asserted.
+  // A short period so the demo does not wait a second per beat. The period
+  // relayd promises on a device is HEARTBEAT_MS (1 s); the 1 s period itself
+  // is proven by test/ham-rollback with a fake clock.
   const push = ctx.device.push(ctx.deps.root, ctx.keyDir, ctx.good, ctx.payload, {
-    heartbeatMs: 20,
+    heartbeatMs: heartbeatMs(),
     onHeartbeat: () => {
       heartbeats += 1;
     },
   });
-  await sleep(70);
-  push.relayd.stopHeartbeat();
-  // The boot hook records the boot on the device (boothistory.ts).
-  const record = recordBoot(ctx.device.slotCfg, 'B');
-  const boot = ctx.deps.boot(1, ctx.device.slotCfg);
+  // The boot happens while relayd is still beating: B's relayd is alive.
+  const bootRecord = recordBoot(ctx.device.slotCfg, 'B');
+  const boot = ctx.deps.boot(ctx.device.slotCfg);
   const slot = serialSlot(boot.serial);
+  const beatsAtBoot = heartbeats;
+  await sleep(60);
+  const beatsAfterBoot = heartbeats;
+  push.relayd.stopHeartbeat();
   return {
     serial: boot.serial,
     console: [
-      `relayd: heartbeat every ${HEARTBEAT_MS} ms, ${heartbeats} beats observed before it stopped`,
+      `relayd: heartbeat every ${heartbeatMs()} ms (device period ${HEARTBEAT_MS} ms): ${beatsAtBoot} beats before the B boot, ${beatsAfterBoot} after it`,
       ...push.log,
     ],
     status: {
       state: push.state,
       slot_b_ok: readSlotCfg(ctx.device.slotCfg).cfg.slot_b_ok,
       heartbeat_period_ms: String(HEARTBEAT_MS),
-      heartbeats_observed: String(heartbeats),
-      boot_count_b: String(record.bootCount),
+      demo_heartbeat_period_ms: String(heartbeatMs()),
+      heartbeats_before_boot: String(beatsAtBoot),
+      heartbeats_after_boot: String(beatsAfterBoot),
+      boot_count_b: String(bootRecord.bootCount),
       next_boot: slot ?? 'none',
     },
-    ok: push.state === 'ready' && slot === 'B' && heartbeats >= 2 && HEARTBEAT_MS === 1_000,
+    ok:
+      push.state === 'ready' &&
+      slot === 'B' &&
+      beatsAtBoot >= 1 &&
+      beatsAfterBoot > beatsAtBoot &&
+      HEARTBEAT_MS === 1_000,
   };
+}
+
+/** The demo's short heartbeat period (see beat 5). */
+function heartbeatMs(): number {
+  return 20;
 }
 
 async function beat6(ctx: BeatContext): Promise<BeatCapture> {
@@ -471,7 +614,7 @@ async function beat6(ctx: BeatContext): Promise<BeatCapture> {
   let t = 0;
   const ham = new HamSupervisor({
     now: () => t,
-    rollback: (reason) => appendRollbackEvent(rollbackLog, rollback(ctx.device.slotCfg, reason)),
+    rollback: (reason) => runRollback(ctx, reason, rollbackLog),
     log: () => {},
   });
   const hamLog: string[] = [];
@@ -481,17 +624,23 @@ async function beat6(ctx: BeatContext): Promise<BeatCapture> {
     const status = ham.tick();
     hamLog.push(`ham: t=${t} ms misses=${status.misses}/${HEARTBEAT_MISS_LIMIT} rolled_back=${status.rolledBack}`);
   }
+  const bootCountB = Number(readSlotCfg(ctx.device.slotCfg).cfg.boot_count_b ?? '0');
   const cfg = readSlotCfg(ctx.device.slotCfg).cfg;
-  const boot = ctx.deps.boot(0, ctx.device.slotCfg);
+  const boot = ctx.deps.boot(ctx.device.slotCfg);
   const slot = serialSlot(boot.serial);
-  const reason = /rollback_reason=(\S+)/.exec(boot.serial)?.[1] ?? 'none';
-  const bootCountB = /boot_count_b=(\d+)/.exec(boot.serial)?.[1] ?? 'none';
+  // After a rollback the device boots A: the reason and B's boot count are
+  // in slot.cfg, which `relay status` prints - the CLI is the reader here.
+  const status = ctx.relay(['status', '--slot-cfg', ctx.device.slotCfg]);
+  const reason = cliField(status, 'last_rollback_reason') ?? 'none';
+  const serialBootCountB = /boot_count_b=(\d+)/.exec(status.stdout)?.[1] ?? 'none';
+  const events = readRollbackLog(rollbackLog);
+  const statusLines = cliBlock(status, ctx.deps.root, ctx.workDir);
+  statusLines[0] = statusLines[0].replace(ctx.device.slotCfg, 'slot.cfg');
   return {
-    serial: boot.serial,
+    serial: `${boot.serial}\n${statusLines.join('\n')}\n`,
     console: [
       ...hamLog,
-      `$ relay rollback --reason=${ham.status.reason ?? 'none'} --slot-cfg slot.cfg --rollback-log rollback.log`,
-      readRollbackLog(rollbackLog).map((event) => `rollback ${event.from_slot}->${event.to_slot} ${event.reason}`).join('\n'),
+      ...events.map((event) => `rollback ${event.from_slot}->${event.to_slot} ${event.reason}`),
     ],
     status: {
       misses: String(ham.status.misses),
@@ -500,18 +649,33 @@ async function beat6(ctx: BeatContext): Promise<BeatCapture> {
       rollback_reason: ham.status.reason ?? 'none',
       slot_b_ok: cfg.slot_b_ok,
       active_slot: cfg.active_slot,
-      rollback_events: String(readRollbackLog(rollbackLog).length),
+      rollback_events: String(events.length),
       next_boot: slot ?? 'none',
       serial_rollback_reason: reason,
-      serial_boot_count_b: bootCountB,
+      serial_boot_count_b: serialBootCountB,
     },
     ok:
       ham.status.rolledBack &&
       cfg.slot_b_ok === '0' &&
       slot === 'A' &&
       reason === 'health_timeout' &&
-      Number(bootCountB) <= 3,
+      events.length === 1 &&
+      events[0].reason === 'health_timeout' &&
+      // The boot count is bounded by the policy, not by "3 or less".
+      bootCountB <= 3 &&
+      Number(serialBootCountB) === bootCountB,
   };
+}
+
+/**
+ * What HAM runs: `relay rollback --reason=<reason>` through the real CLI, on
+ * the device's slot.cfg. (The CLI appends the event to rollback.log.)
+ */
+function runRollback(ctx: BeatContext, reason: string, rollbackLog: string): void {
+  const run = ctx.relay(['rollback', `--reason=${reason}`, '--slot-cfg', ctx.device.slotCfg, '--rollback-log', rollbackLog]);
+  if (run.status !== 0) {
+    throw new Error(`relay rollback failed (exit ${run.status}): ${run.stderr}`);
+  }
 }
 
 async function beat7(ctx: BeatContext): Promise<BeatCapture> {
@@ -520,13 +684,16 @@ async function beat7(ctx: BeatContext): Promise<BeatCapture> {
   const cfg = readSlotCfg(ctx.device.slotCfg).cfg;
   const events = readRollbackLog(join(ctx.device.dir, 'rollback.log'));
 
-  // The one live record: this demo device, as it stands after step 6.
+  // The one live record: this demo device, as it stands after step 6. A
+  // signature that is not PASS is FAIL when it was rejected and NONE when it
+  // never verified - a rejection must not be reported as "no signature".
+  const signature = cfg.signature_status === 'PASS' ? 'PASS' : cfg.signature_status === 'FAIL' ? 'FAIL' : 'NONE';
   const live: AttestationRecord = {
     device_id: 'qnx-dev-01',
     active_slot: activeSlot(cfg),
     candidate_slot: 'B',
     manifest_hash: cfg.manifest_hash ?? imageHash(readFileSync(ctx.payload)),
-    signature_status: cfg.signature_status === 'PASS' ? 'PASS' : 'NONE',
+    signature_status: signature,
     boot_count: bootCount(cfg, activeSlot(cfg)),
     last_rollback: events.at(-1) ?? null,
     update_state: cfg.update_state ?? 'none',
@@ -541,21 +708,21 @@ async function beat7(ctx: BeatContext): Promise<BeatCapture> {
   copyFileSync(join(fixtures, 'incomplete-write', 'qnx-dev-03.json'), join(fleetDir, 'qnx-dev-03.json'));
 
   const started = performance.now();
-  // The live record already carries the rollback event, so the log is not
-  // merged a second time into the report.
-  const report = attestFleet(fleetDir);
-  const markdown = renderMarkdown(report);
-  const json = renderJson(report);
+  const md = ctx.relay(['attest', '--fleet', fleetDir]);
+  const jsonRun = ctx.relay(['attest', '--fleet', fleetDir, '--json']);
   const elapsedMs = performance.now() - started;
+  const markdown = md.stdout.trimEnd();
+  const json = jsonRun.stdout.trimEnd();
+  const report = attestFleet(fleetDir);
+  const liveRecord = report.records.find((record) => record.device_id === 'qnx-dev-01');
 
   return {
     markdown,
     json,
     console: [
-      `$ relay attest --fleet ./attestations`,
-      ...markdown.split('\n'),
-      `$ relay attest --fleet ./attestations --json`,
-      `(${json.split('\n').length} lines of JSON, exit ${report.exitCode})`,
+      ...cliBlock(md, ctx.deps.root).map((line) => line.replace(fleetDir, 'attestations')),
+      `$ relay attest --fleet attestations --json`,
+      `(${json.split('\n').length} lines of JSON, exit ${jsonRun.status})`,
     ],
     status: {
       // Relative to the run's scratch dir: the artifact is checked in and
@@ -566,7 +733,9 @@ async function beat7(ctx: BeatContext): Promise<BeatCapture> {
       fail: String(report.summary.fail),
       live: String(report.summary.live),
       replay: String(report.summary.replay),
-      exit_code: String(report.exitCode),
+      live_signature: liveRecord?.signature_status ?? 'none',
+      live_verdict: liveRecord?.verdict ?? 'none',
+      exit_code: String(md.status),
       elapsed_ms: elapsedMs.toFixed(1),
       budget_ms: String(ATTEST_BUDGET_MS),
       replay_labeled: markdown.includes('| replay |') ? 'yes' : 'no',
@@ -576,6 +745,8 @@ async function beat7(ctx: BeatContext): Promise<BeatCapture> {
       report.summary.live === 1 &&
       report.summary.replay === 2 &&
       markdown.includes('| replay |') &&
+      md.status === report.exitCode &&
+      jsonRun.status === report.exitCode &&
       elapsedMs < ATTEST_BUDGET_MS,
   };
 }
@@ -633,18 +804,39 @@ export async function runDemo(deps: DemoDeps, options: DemoOptions = {}): Promis
   const now = options.now ?? (() => Date.now());
   const selected = options.beats ?? DEMO_BEATS.map((beat) => beat.id);
   const startedAt = now();
+  const selectedBeats = DEMO_BEATS.filter((candidate) => selected.includes(candidate.id));
+  // In live mode a beat without a recording would fail at the end of the
+  // run, after doing real device work: fail before anything runs instead.
+  if (mode === 'live') {
+    for (const beat of selectedBeats) {
+      if (readFallback(deps.root, beat.id) === undefined) {
+        throw new Error(`beat ${beat.id}: no fallback recording at ${fallbackPath(deps.root, beat.id)}`);
+      }
+    }
+  }
   const device = new DemoDevice(deps.workDir);
+  const manifests = prepareManifests(deps);
+  const relay = (args: string[]): CliRun => {
+    const result = spawnSync(
+      process.execPath,
+      [join(deps.root, 'node_modules', 'vite-node', 'vite-node.mjs'), join(deps.root, 'bin', 'relay.ts'), ...args],
+      { cwd: deps.root, encoding: 'utf8' },
+    );
+    return { argv: args, status: result.status ?? 1, stdout: result.stdout ?? '', stderr: result.stderr ?? '' };
+  };
   const ctx: BeatContext = {
     deps,
     device,
-    good: join(deps.root, 'manifests', 'good.json'),
-    bad: join(deps.root, 'manifests', 'bad-signature.json'),
-    payload: join(deps.root, 'manifests', 'slot_b.img'),
-    keyDir: join(deps.root, 'keys'),
+    good: manifests.good,
+    bad: manifests.bad,
+    payload: manifests.payload,
+    keyDir: manifests.keyDir,
+    workDir: deps.workDir,
+    relay,
   };
 
   const beats: BeatOutcome[] = [];
-  for (const beat of DEMO_BEATS.filter((candidate) => selected.includes(candidate.id))) {
+  for (const beat of selectedBeats) {
     const beatStarted = now();
     if (mode === 'fallback') {
       beats.push(fallbackOutcome(deps.root, beat, 'fallback mode: no live device'));

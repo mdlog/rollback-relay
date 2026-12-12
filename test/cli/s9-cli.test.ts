@@ -1,5 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { cpSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -13,7 +14,6 @@ import { repoRoot } from '../helpers/boot';
  * and their exit codes are the contract: 0 all PASS, 1 any FAIL, 2 usage.
  */
 
-const viteNode = join(repoRoot, 'node_modules', 'vite-node', 'vite-node.mjs');
 const bin = join(repoRoot, 'bin', 'relay');
 
 interface CliResult {
@@ -23,7 +23,9 @@ interface CliResult {
 }
 
 function relay(args: string[]): CliResult {
-  const result = spawnSync(process.execPath, [viteNode, bin, ...args], {
+  // The entry point as a user runs it: ./bin/relay is a shim that runs the
+  // TypeScript sources through vite-node (plain node cannot import .ts here).
+  const result = spawnSync('bash', [bin, ...args], {
     cwd: repoRoot,
     encoding: 'utf8',
   });
@@ -54,6 +56,20 @@ function kv(stdout: string): Record<string, string> {
   }
   return out;
 }
+
+describe('the entry point', () => {
+  it('runs under plain node: ./bin/relay is a shim, not a .ts import', () => {
+    // Node cannot import .ts on every version this repo supports, so the
+    // shebang is bash and the TypeScript is run through vite-node.
+    const binText = readFileSync(bin, 'utf8');
+    expect(binText.startsWith('#!/usr/bin/env bash')).toBe(true);
+    expect(binText).toContain('vite-node');
+
+    const result = relay(['status', '--slot-cfg', slotCfgFile({})]);
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain('active_slot=A');
+  });
+});
 
 describe('relay status', () => {
   it('names the active slot, manifest hash, signature, boot count and rollback reason', () => {

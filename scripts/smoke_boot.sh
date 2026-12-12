@@ -6,18 +6,29 @@
 # slot decision is made by stage1 reading slot.cfg from that disk - the QEMU
 # command line never carries a slot argument.
 #
-# Usage: scripts/smoke_boot.sh <serial.log> <slot_b_ok>
-# Exit:  0 when the serial log shows 'Booting slot A' and 'relayd: ready'
+# Usage: scripts/smoke_boot.sh <serial.log> <expected_slot A|B|0|1>
+# Exit:  0 when the serial log shows 'Booting slot <expected>' and 'relayd: ready'
 #
-# The disk is persistent across boots: set ROLLBACK_RELAY_REBUILD_DISK=0 with
-# ROLLBACK_RELAY_DISK pointing at an existing image to reboot the same disk.
-# In that mode slot.cfg is rewritten on the disk (scripts/set_slot_cfg.sh)
-# before booting, which is exactly what an A/B update does on a real device.
+# The expected slot is what the caller expects the DISK's slot.cfg to select;
+# it is 0/1 (slot_b_ok) or A/B. It is an assertion, never a write: this script
+# does not touch slot.cfg on an existing disk.
+#
+# The disk is persistent across boots: set
+#   ROLLBACK_RELAY_REBUILD_DISK=1   rebuild the disk first (default)
+#   ROLLBACK_RELAY_REBUILD_DISK=0   reboot ROLLBACK_RELAY_DISK unchanged
+# With 0, the slot.cfg on the disk is exactly what the caller installed
+# (scripts/install_slot_cfg.sh) or what a device left behind - so the boot
+# slot is decided by the boot path, not by this script.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-SERIAL="${1:?usage: smoke_boot.sh <serial.log> <slot_b_ok>}"
-SLOT_B_OK="${2:-0}"
+SERIAL="${1:?usage: smoke_boot.sh <serial.log> <expected_slot A|B|0|1>}"
+EXPECTED="${2:-0}"
+case "$EXPECTED" in
+  0|A|a) EXPECTED_SLOT=A ;;
+  1|B|b) EXPECTED_SLOT=B ;;
+  *) echo "smoke_boot: expected slot must be A, B, 0 or 1, got '$EXPECTED'" >&2; exit 2 ;;
+esac
 DISK="${ROLLBACK_RELAY_DISK:-$ROOT/build/boot-disk.img}"
 QEMU="${QEMU_SYSTEM_X86_64:-qemu-system-x86_64}"
 BOOT_TIMEOUT="${BOOT_TIMEOUT:-20}"
@@ -26,11 +37,10 @@ REBUILD_DISK="${ROLLBACK_RELAY_REBUILD_DISK:-1}"
 mkdir -p "$(dirname "$SERIAL")" "$(dirname "$DISK")"
 
 # The disk is persistent: rebuild it only when it is missing or the caller
-# asked for it. Otherwise rewrite slot.cfg in place and reboot it.
+# asked for it. A reboot never rewrites slot.cfg - the boot path must decide
+# from what is on the disk.
 if [ "$REBUILD_DISK" = "1" ] || [ ! -f "$DISK" ]; then
-  bash "$ROOT/scripts/build_boot_disk.sh" "$DISK" "$SLOT_B_OK" 1>&2
-else
-  bash "$ROOT/scripts/set_slot_cfg.sh" "$DISK" "$SLOT_B_OK" 1>&2
+  bash "$ROOT/scripts/build_boot_disk.sh" "$DISK" "$([ "$EXPECTED_SLOT" = B ] && echo 1 || echo 0)" 1>&2
 fi
 
 "$QEMU" \
@@ -60,9 +70,6 @@ while ! grep -q 'relayd: ready' "$SERIAL" 2>/dev/null; do
 done
 stop_qemu
 trap - EXIT
-
-# slot_b_ok=0 selects slot A, slot_b_ok=1 selects slot B (see stage1.S).
-if [ "$SLOT_B_OK" = "0" ]; then EXPECTED_SLOT=A; else EXPECTED_SLOT=B; fi
 
 status=0
 if ! grep -q "Booting slot $EXPECTED_SLOT" "$SERIAL"; then

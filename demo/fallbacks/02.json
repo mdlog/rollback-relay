@@ -1,11 +1,13 @@
 {
   "beat": 2,
-  "captured_at": "2026-12-12T00:26:31Z",
+  "captured_at": "2026-12-12T07:57:18Z",
   "ok": true,
-  "serial": "step 2 - push the signed manifest to slot B over PPS with progress [undefined]\n$ relay push --slot B --manifest manifests/good.json\nrelayd: registered /pps/relay/update\nrelayd: state idle\nrelayd: state idle -> writing\nrelayd: state writing -> verifying\nrelayd: post-write verification OK (sha256:d41d438c379110c7f7b2c561b1f04f26c1b4549110791f8e022f48974280c13e)\nrelayd: state verifying -> ready\npps /pps/relay/update: state=ready signature_status=PASS bytes_written=4096\n",
+  "serial": "step 2 - push the signed manifest to slot B over PPS with progress\n$ relay push --slot B --manifest work/good.json --payload manifests/slot_b.img --slot-cfg work/beat2/slot.cfg --root  --key-dir work/keys\nrelayd: registered /pps/relay/update\nrelayd: state idle\nrelayd: state idle -> writing\nrelayd: state writing -> verifying\nprogress bytes_written=512\nprogress bytes_written=1024\nprogress bytes_written=1536\nprogress bytes_written=2048\nprogress bytes_written=2560\nprogress bytes_written=3072\nprogress bytes_written=3584\nprogress bytes_written=4096\nrelayd: post-write verification OK (sha256:d41d438c379110c7f7b2c561b1f04f26c1b4549110791f8e022f48974280c13e)\nrelayd: state verifying -> ready\nstate=ready signature_status=PASS bytes_written=4096\nslot_b_ok=1\n(exit 0)\npps /pps/relay/update: state=ready signature_status=PASS bytes_written=4096\nprogress published: 512,1024,1536,2048,2560,3072,3584,4096\n",
   "source": "fallback",
   "status": {
     "bytes_written": "4096",
+    "cli_exit": "0",
+    "cli_progress_lines": "8",
     "manifest_hash": "sha256:d41d438c379110c7f7b2c561b1f04f26c1b4549110791f8e022f48974280c13e",
     "pps_object": "/pps/relay/update",
     "progress": "512,1024,1536,2048,2560,3072,3584,4096",

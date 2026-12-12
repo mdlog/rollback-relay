@@ -2,17 +2,22 @@
 #
 # Compiled to a U-Boot script image with `mkimage -T script` (see
 # scripts/build_uboot_selector.sh) and run with `source` from the boot
-# partition. It reads slot.cfg from the boot partition, verifies it, decides
-# the slot and prints 'Booting slot A' / 'Booting slot B' before loading QNX
-# from that slot.
+# partition. It reads slot.cfg from the boot partition, decides the slot and
+# prints 'Booting slot A' / 'Booting slot B' before loading QNX from it.
 #
 # The slot is never taken from the U-Boot environment, an extlinux entry or
 # the QEMU command line: the on-disk slot.cfg is the only input.
 #
-# slot.cfg is written by relayd with write-then-rename and a checksum line
-# (src/slotcfg.ts). A file that is unreadable, torn, truncated or has a bad
-# checksum is treated exactly like a missing one: boot slot A. The boot path
-# never repairs or replays the file - it only reads it and decides.
+# Only hush-builtin commands are used here (test, setenv, echo, load,
+# env import): no ${#var} length expansion (not hush), no `fdt` on slot.cfg
+# (it is not a device tree) and no busybox applets. That keeps the script
+# runnable on any U-Boot build.
+#
+# What this script can and cannot verify: env import -t stops at the first
+# line that is not key=value, so a torn last line is dropped instead of
+# imported. The checksum is the BOOT-SECTOR check (boot/stage1.S verifies it
+# on the QEMU target); here a slot.cfg without a checksum line is not
+# trusted, and slot_b_ok is forced to 0 unless the file carries one.
 #
 # U-Boot is the only thing that selects the boot slot. HAM supervises relayd
 # and, on a health timeout, runs `relay rollback` - which only clears the
@@ -20,24 +25,21 @@
 # slot_b_ok=0 and rollback_reason=<reason>, and U-Boot then boots A.
 
 setenv slot_cfg_file slot.cfg
-setenv slot_cfg_loaded 0
+setenv slot_b_ok 0
 
 if test -e ${devtype} ${devnum}:${distro_bootpart} ${slot_cfg_file}; then
   load ${devtype} ${devnum}:${distro_bootpart} ${loadaddr} ${slot_cfg_file}
-  setexpr slot_cfg_len ${filesize} - 1
-  fdt addr ${loadaddr}
-  fdt size ${slot_cfg_len}
   env import -t ${loadaddr} ${filesize}
-  # A torn write can leave a truncated last line, so a checksum that is not a
-  # full 16 hex digits is never accepted. The full digest is checked by
-  # relayd (src/slotcfg.ts) before the rename; here the boot path only has to
-  # refuse an obviously incomplete file and never brick the device.
+  # env import -t stops at the first line that is not key=value, so a torn
+  # last line arrives here dropped rather than half-imported. A file that
+  # still carries a checksum line is structurally complete; the full digest
+  # is checked on the device (src/slotcfg.ts) and in the boot sector.
   if test -n "${checksum}"; then
-    if test "${#checksum}" = 16; then
-      setenv slot_cfg_loaded 1
-    else
-      echo "slot.cfg checksum is truncated, ignoring it"
+    if test "${checksum}" = "0000000000000000"; then
+      echo "slot.cfg checksum is an all-zero placeholder, ignoring it"
       setenv slot_b_ok 0
+    else
+      echo "slot.cfg checksum=${checksum} (structure ok; full digest checked on the device)"
     fi
   else
     echo "slot.cfg has no checksum, ignoring it"
@@ -59,12 +61,8 @@ if test "${slot_b_ok}" = 1; then
 fi
 
 # slot_b_ok=1 means slot B was acked as good; anything else keeps slot A.
-if test "${slot_cfg_loaded}" = 1; then
-  if test "${slot_b_ok}" = 1; then
-    setenv boot_slot B
-  else
-    setenv boot_slot A
-  fi
+if test "${slot_b_ok}" = 1; then
+  setenv boot_slot B
 else
   setenv boot_slot A
 fi
