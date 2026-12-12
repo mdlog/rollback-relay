@@ -163,6 +163,19 @@ describe('relay rollback', () => {
   });
 });
 
+describe('relay push after a rollback', () => {
+  it('a newly acked update gets a fresh boot budget, so it is booted again', () => {
+    // Slot B already used its 3 boots on an earlier image that was rolled back.
+    const slotCfg = slotCfgFile({ boot_count_b: '3', rollback_reason: 'health_timeout' });
+    const push = relay(['push', '--slot', 'B', '--manifest', 'manifests/good.json', '--payload', 'manifests/slot_b.img', '--slot-cfg', slotCfg]);
+    expect(push.status, push.stderr).toBe(0);
+    const status = kv(relay(['status', '--slot-cfg', slotCfg]).stdout);
+    expect(status.slot_b_ok).toBe('1');
+    expect(status.boot_count_b).toBe('0');
+    expect(status.slot).toBe('B');
+  });
+});
+
 describe('relay ham', () => {
   function bootedB(): { slotCfg: string; log: string } {
     const dir = mkdtempSync(join(tmpdir(), 'rollback-relay-s9-'));

@@ -313,7 +313,10 @@ export class Relayd {
       return;
     }
     const current = readSlotCfg(this.slotCfgPath);
-    writeSlotCfg(this.slotCfgPath, { ...current.cfg, [key]: '1' });
+    // A newly acked candidate gets a fresh boot budget: the boots an earlier,
+    // rolled-back image used must not count against it.
+    const countKey = `boot_count_${this.slot.toLowerCase()}`;
+    writeSlotCfg(this.slotCfgPath, { ...current.cfg, [key]: '1', [countKey]: '0' });
   }
 
   /**

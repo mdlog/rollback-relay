@@ -306,6 +306,13 @@ static void test_updater(const char *root)
     updater_init(&up, &cfg);
     CHECK(strcmp(up.state, "idle") == 0, "fresh device starts idle");
 
+    /* The device already rolled an earlier image back from B 3 times. */
+    slotcfg_t used;
+    sc_defaults(&used);
+    sc_set(&used, "boot_count_b", "3");
+    sc_set(&used, "rollback_reason", "health_timeout");
+    CHECK(sc_write(cfg_path, &used) == 0, "seed a used slot.cfg");
+
     /* A good manifest: written, re-verified, then B is acked. */
     int n = snprintf(req, sizeof(req), "manifest=%s/manifests/good.json\npayload=%s/manifests/slot_b.img\nslot=B\n",
                      root, root);
@@ -317,6 +324,8 @@ static void test_updater(const char *root)
     slotcfg_t sc;
     CHECK(sc_read(cfg_path, &sc, NULL, 0) == SC_OK, "slot.cfg verifies");
     CHECK(sc_slot_ok(&sc, 'B') == '1', "slot_b_ok=1 after the verified write");
+    CHECK(sc_boot_count(&sc, 'B') == 0, "the new candidate gets a fresh boot budget, got %d", sc_boot_count(&sc, 'B'));
+    CHECK(sc_boot_slot(&sc, SC_OK) == 'B', "the acked update is booted next");
     CHECK(strcmp(sc_get(&sc, "update_state"), "ready") == 0, "update_state=ready persisted");
 
     /* A bad signature: rejected, and B is not left bootable. */

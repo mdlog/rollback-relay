@@ -72,6 +72,11 @@ static int persist(updater_t *up, const char *slot_b_ok)
     }
     if (slot_b_ok != NULL) {
         sc_set(&cfg, "slot_b_ok", slot_b_ok);
+        if (strcmp(slot_b_ok, "1") == 0) {
+            /* A newly acked candidate gets a fresh boot budget: the boots an
+             * earlier, rolled-back image used must not count against it. */
+            sc_set(&cfg, "boot_count_b", "0");
+        }
     }
     return sc_write(up->cfg.slot_cfg_path, &cfg);
 }

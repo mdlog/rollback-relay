@@ -8,7 +8,7 @@ $ relay attest --fleet demo/qnx-out/fleet
 
 | device | active | candidate | manifest | sig | boots | last rollback | source | verdict |
 |---|---|---|---|---|---|---|---|---|
-| relay-qnx-01 | A | B | ae55a892a1e8 | PASS | 3 | B->A (health_timeout) | live | PASS |
+| relay-qnx-01 | A | B | ae55a892a1e8 | PASS | 2 | B->A (health_timeout) | live | PASS |
 
 === PASS ===
 
@@ -16,4 +16,4 @@ $ relay attest --fleet demo/qnx-out/fleet
 
 | from -> to | reason | boots at failure | timestamp |
 |---|---|---|---|
-| B -> A | health_timeout | 3 | 2026-12-12T13:11:11Z |
+| B -> A | health_timeout | 1 | 2026-12-12T13:33:05Z |

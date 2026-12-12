@@ -1,10 +1,10 @@
 slot_a_ok=1
 slot_b_ok=0
 active_slot=A
-boot_count_a=3 boot_count_b=3
+boot_count_a=2 boot_count_b=1
 last_boot_result=rollback:health_timeout
 manifest_hash=sha256:ae55a892a1e814facb6c4e11bfae04e4b6ab9d1c63264d6a850a3b6e3957c147
 signature_status=PASS
 update_state=ready bytes_written=13736
 last_rollback_reason=health_timeout
-boot_info: slot=A rollback_reason=health_timeout boot_count_a=3 slot_a_ok=1
+boot_info: slot=A rollback_reason=health_timeout boot_count_a=2 slot_a_ok=1

@@ -347,6 +347,8 @@ int main(int argc, char **argv)
 {
     g_argc = argc;
     g_argv = argv;
+    /* Line-buffered even into a pipe (ssh, tee): push progress is followed live. */
+    setvbuf(stdout, NULL, _IOLBF, 0);
     if (argc < 2 || strcmp(argv[1], "--help") == 0 || strcmp(argv[1], "-h") == 0) {
         usage();
         return argc < 2 ? 2 : 0;

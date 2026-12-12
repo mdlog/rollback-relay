@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # build_vm.sh - build the QNX 8.0 x86_64 QEMU image that runs Rollback Relay.
 #
-#   scripts/qnx/build_vm.sh [--clean]
+#   scripts/qnx/build_vm.sh
 #
 # Needs QNX SDP 8.0 (qcc, mkqnximage) with the HAM package
 # (com.qnx.qnx800.target.os_services.ham); QNX_SDP defaults to ~/qnx800.
@@ -32,11 +32,6 @@ source "$sdp/qnxsdp-env.sh" > /dev/null
 if [ ! -f "$QNX_TARGET/x86_64/usr/sbin/ham" ]; then
   echo "build_vm: HAM is not installed in the SDP (package com.qnx.qnx800.target.os_services.ham)" >&2
   exit 1
-fi
-
-clean=""
-if [ "${1:-}" = "--clean" ]; then
-  clean="--clean"
 fi
 
 echo "== qcc: target binaries"
@@ -84,12 +79,10 @@ EOF
 
 echo "== mkqnximage"
 cd "$vm"
-force=""
-if [ ! -d output ]; then
-  force="--force"
-fi
+# Always --clean: mkqnximage skips the disk when no option changed, and the
+# disk kept from the last run is a used device, not a factory-new one.
 mkqnximage --type=qemu --arch=x86_64 --noprompt --hostname=relay-qnx-01 --ram=1G --cpu=2 \
-  --graphics=no --ssh-ident="$ssh_dir/id_ed25519.pub" $force $clean
+  --graphics=no --ssh-ident="$ssh_dir/id_ed25519.pub" --force --clean
 # Keep the freshly built disk: every demo run starts from a factory-new device.
 cp "$vm/output/disk-qemu" "$vm/output/disk-qemu.factory"
 ls -la "$vm/output/ifs.bin" "$vm/output/disk-qemu" "$vm/output/disk-qemu.factory"

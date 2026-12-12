@@ -1,7 +1,7 @@
-step 1 PASS (8798 ms) QNX 8.0 booted slot A, firmware 1.0.0 under HAM
-step 2 PASS (9038 ms) tampered manifest rejected: attestation mismatch, slot_b_ok=0
-step 3 PASS (13617 ms) signed update streamed (27 progress steps), re-verified, slot_b_ok=1
-step 4 PASS (16887 ms) rebooted into slot B, firmware 2.0.0-bad running
-step 5 PASS (23921 ms) heartbeat lost: HAM ran relay rollback (B -> A, health_timeout), device rebooting
-step 6 PASS (33551 ms) back on slot A: firmware 1.0.0 healthy, last_boot_result=rollback:health_timeout
-step 7 PASS (34208 ms) attestation pulled from QNX; fleet report: 1 records: 1 PASS, 0 FAIL
+step 1 PASS (9849 ms) QNX 8.0 booted slot A, firmware 1.0.0 under HAM
+step 2 PASS (10073 ms) tampered manifest rejected: attestation mismatch, slot_b_ok=0
+step 3 PASS (14640 ms) signed update streamed (27 progress steps), re-verified, slot_b_ok=1
+step 4 PASS (16884 ms) rebooted into slot B, firmware 2.0.0-bad running
+step 5 PASS (23923 ms) heartbeat lost: HAM ran relay rollback (B -> A, health_timeout), device rebooting
+step 6 PASS (33090 ms) back on slot A: firmware 1.0.0 healthy, last_boot_result=rollback:health_timeout
+step 7 PASS (33771 ms) attestation pulled from QNX; fleet report: 1 records: 1 PASS, 0 FAIL

@@ -11,21 +11,22 @@ overriding mask for controller 2, vector_base 0
 Path=0 - Intel 82371SB
  target=0 lun=0     Direct-Access(0) -          QEMU HARDDISK    Rev: 2.5+
 Path=1 - Intel 82371SB
- target=0 lun=0            CD-ROM(5) - QEMU     QEMU DVD-ROM     Rev: 2.5+---> Mounting file systems
-
+ target=0 lun=0            CD-ROM(5) - QEMU     QEMU DVD-ROM     Rev: 2.5+
+---> Mounting file systems
 ---> Starting Networking
 ---> Starting sshd
 ---> Starting misc
 
 To exit QEMU, type <ctrl>a x
 
-[?7hrelayd: registered /dev/relay/update
-relayd: state ready
+[?7hrelay_boot: first boot, factory firmware 1.0.0 installed in slot A
+relayd: registered /dev/relay/update
+relayd: state idle
 relayd: ready
-slotsel: /data/relay/slot.cfg verified
-slot metadata: active_slot=A boot_count_a=3 boot_count_b=2 slot_b_ok=0 rollback_reason=health_timeout
+slotsel: /data/relay/slot.cfg unreadable (empty: cannot read /data/relay/slot.cfg: No such file or directory), using the safe default
+slot metadata: active_slot=A boot_count_a=0 boot_count_b=0 slot_b_ok=0 rollback_reason=none
 Booting slot A
-boot: slot=A boot_count_a=3 last_boot_result=rollback:health_timeout
+boot: slot=A boot_count_a=1 last_boot_result=booted:A
 fwapp 1.0.0: firmware running from slot A
 fwapp: HAM supervises fwapp-A: 1 s heartbeat, 3 misses -> /system/bin/relay rollback --reason=health_timeout --reboot
 fwapp 1.0.0: heartbeat 1
@@ -61,8 +62,8 @@ overriding mask for controller 2, vector_base 0
 Path=0 - Intel 82371SB
  target=0 lun=0     Direct-Access(0) -          QEMU HARDDISK    Rev: 2.5+
 Path=1 - Intel 82371SB
- target=0 lun=0            CD-ROM(5) - QEMU     QEMU DVD-ROM     Rev: 2.5+
----> Mounting file systems
+ target=0 lun=0            CD-ROM(5) - QEMU     QEMU DVD-ROM     Rev: 2.5+---> Mounting file systems
+
 ---> Starting Networking
 ---> Starting sshd
 ---> Starting misc
@@ -73,9 +74,9 @@ To exit QEMU, type <ctrl>a x
 relayd: state ready
 relayd: ready
 slotsel: /data/relay/slot.cfg verified
-slot metadata: active_slot=A boot_count_a=3 boot_count_b=2 slot_b_ok=1 rollback_reason=health_timeout
+slot metadata: active_slot=A boot_count_a=1 boot_count_b=0 slot_b_ok=1 rollback_reason=none
 Booting slot B
-boot: slot=B boot_count_b=3 last_boot_result=rollback:health_timeout
+boot: slot=B boot_count_b=1 last_boot_result=booted:B
 fwapp 2.0.0-bad: firmware running from slot B
 fwapp: HAM supervises fwapp-B: 1 s heartbeat, 3 misses -> /system/bin/relay rollback --reason=health_timeout --reboot
 fwapp 2.0.0-bad: heartbeat 1
@@ -85,7 +86,7 @@ QNX relay-qnx-01 8.0.0 2026/10/30-09:10:05EDT x86pc x86_64
 fwapp 2.0.0-bad: heartbeat 2
 fwapp 2.0.0-bad: heartbeat 3
 fwapp 2.0.0-bad: stopped sending heartbeats (simulated defect after 5 beats)
-rollback from_slot=B to_slot=A reason=health_timeout boot_count_at_failure=3 timestamp=2026-12-12T13:11:11Z
+rollback from_slot=B to_slot=A reason=health_timeout boot_count_at_failure=1 timestamp=2026-12-12T13:33:05Z
 slot_b_ok=0 next_boot=A
 relay rollback: rebooting (/system/bin/shutdown -S reboot)
 
@@ -114,9 +115,9 @@ To exit QEMU, type <ctrl>a x
 relayd: state ready
 relayd: ready
 slotsel: /data/relay/slot.cfg verified
-slot metadata: active_slot=A boot_count_a=3 boot_count_b=3 slot_b_ok=0 rollback_reason=health_timeout
+slot metadata: active_slot=A boot_count_a=1 boot_count_b=1 slot_b_ok=0 rollback_reason=health_timeout
 Booting slot A
-boot: slot=A boot_count_a=3 last_boot_result=rollback:health_timeout
+boot: slot=A boot_count_a=2 last_boot_result=rollback:health_timeout
 fwapp 1.0.0: firmware running from slot A
 fwapp: HAM supervises fwapp-A: 1 s heartbeat, 3 misses -> /system/bin/relay rollback --reason=health_timeout --reboot
 fwapp 1.0.0: heartbeat 1
@@ -125,4 +126,3 @@ Startup complete
 QNX relay-qnx-01 8.0.0 2026/10/30-09:10:05EDT x86pc x86_64
 fwapp 1.0.0: heartbeat 2
 fwapp 1.0.0: heartbeat 3
-fwapp 1.0.0: heartbeat 10
