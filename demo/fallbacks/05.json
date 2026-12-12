@@ -1,15 +1,15 @@
 {
   "beat": 5,
-  "captured_at": "2026-12-12T07:57:20Z",
+  "captured_at": "2026-12-12T09:12:13Z",
   "ok": true,
-  "serial": "Booting slot B\n\nQNX Neutrino 8.0.0  x86_64\n[slot image] startup-x86_64: pid 1\n[slot image] pps: /pps/relay/update\n[slot image] relayd: slot B image\nrelayd: ready\npps /pps/relay/update: state=idle signature_status=NONE bytes_written=0 slot_b_ok=1\n",
+  "serial": "Booting slot B\n\nQNX Neutrino 8.0.0  x86_64\n[slot image] startup-x86_64: pid 1\n[slot image] pps: /pps/relay/update\n[slot image] relayd: slot B image\nrelayd: ready\npps /pps/relay/update: state=ready signature_status=PASS bytes_written=0 slot_b_ok=1\n--- console ---\nrelayd: heartbeat every 1000 ms (measured spacing 1001 ms over 2 beats): 1 beats before the B boot, 2 after it (1353 ms)\nrelayd: registered /pps/relay/update\nrelayd: state idle\nrelayd: state idle -> writing\nrelayd: state writing -> verifying\nrelayd: post-write verification OK (sha256:d41d438c379110c7f7b2c561b1f04f26c1b4549110791f8e022f48974280c13e)\nrelayd: state verifying -> ready\n",
   "source": "fallback",
   "status": {
     "boot_count_b": "1",
-    "demo_heartbeat_period_ms": "20",
     "heartbeat_period_ms": "1000",
-    "heartbeats_after_boot": "4",
+    "heartbeats_after_boot": "2",
     "heartbeats_before_boot": "1",
+    "measured_heartbeat_spacing_ms": "1001",
     "next_boot": "B",
     "slot_b_ok": "1",
     "state": "ready"

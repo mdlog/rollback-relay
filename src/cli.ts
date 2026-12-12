@@ -36,7 +36,8 @@ import {
   verifyManifest,
   type SlotId,
 } from './manifest';
-import { createRelayd } from './relayd';
+import { bootDecision } from './boothistory';
+import { createRelayd, reportedUpdateState } from './relayd';
 import { readSlotCfg } from './slotcfg';
 import {
   activeSlot,
@@ -216,6 +217,10 @@ function statusCommand(options: Record<string, string>, io: CliIo): number {
   const path = options['slot-cfg'] ?? 'slot.cfg';
   const result = readSlotCfg(path);
   const cfg = result.cfg;
+  // The state as the device really is: a non-final update_state means the
+  // device stopped mid-update (a power cut leaves writing/verifying), so it is
+  // reported as incomplete_write - exactly what relayd says on start.
+  const updateState = reportedUpdateState(cfg.update_state);
   io.stdout(`slot_a_ok=${cfg.slot_a_ok}`);
   io.stdout(`slot_b_ok=${cfg.slot_b_ok}`);
   io.stdout(`active_slot=${cfg.active_slot}`);
@@ -223,12 +228,15 @@ function statusCommand(options: Record<string, string>, io: CliIo): number {
   io.stdout(`last_boot_result=${cfg.last_boot_result}`);
   io.stdout(`manifest_hash=${cfg.manifest_hash ?? 'none'}`);
   io.stdout(`signature_status=${cfg.signature_status ?? 'NONE'}`);
-  io.stdout(`update_state=${cfg.update_state ?? 'none'} bytes_written=${cfg.bytes_written ?? '0'}`);
-  // What the next boot will show on serial: the slot, why it is there and
-  // how many times it has been booted.
-  const next = activeSlot(cfg);
+  io.stdout(`update_state=${updateState} bytes_written=${cfg.bytes_written ?? '0'}`);
+  // What the next boot will show on serial: the slot the boot path selects
+  // from these flags (B only when it is acked and under its boot limit, a
+  // torn file means A), why it is there and how many times it was booted.
+  const next = bootDecision(path).slot;
   const reason = lastRollbackReason(cfg);
   io.stdout(`last_rollback_reason=${reason ?? 'none'}`);
+  // Same shape as the U-Boot selector's "slot metadata:" line, so the CLI and
+  // the serial console say the same thing about the same slot.cfg.
   io.stdout(
     `boot_info: slot=${next}${reason !== undefined ? ` rollback_reason=${reason}` : ''} boot_count_${next.toLowerCase()}=${bootCount(cfg, next)} slot_${next.toLowerCase()}_ok=${slotOk(cfg, next)}`,
   );

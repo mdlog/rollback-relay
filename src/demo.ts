@@ -53,7 +53,7 @@ import { recordBoot } from './boothistory';
 import { HEARTBEAT_MISS_LIMIT, HamSupervisor } from './ham';
 import { formatManifest, imageHash, keyIdFor, signManifest } from './manifest';
 import { PPS_UPDATE_PATH, type PpsAttributes } from './pps';
-import { HEARTBEAT_MS, createRelayd, type Relayd } from './relayd';
+import { HEARTBEAT_MS, createRelayd, reportedUpdateState, type Relayd } from './relayd';
 import { bootSlotFrom, readSlotCfg, writeSlotCfg } from './slotcfg';
 import { FileSlotDevice, DEFAULT_SLOT_SIZE } from './slotwriter';
 import { activeSlot, bootCount, readRollbackLog, rollback } from './slotstate';
@@ -246,10 +246,13 @@ export interface CliRun {
   stderr: string;
 }
 
-/** The command line as the console shows it. */
+/** The command line as the console shows it: repo paths relative, root as `.`. */
 export function cliLine(argv: string[], root: string): string {
   return `$ relay ${argv
     .map((arg) => {
+      if (arg === root) {
+        return '.';
+      }
       const rel = relative(root, arg);
       return rel.startsWith('..') || arg.startsWith('--') || !arg.includes('/') ? arg : rel;
     })
@@ -430,36 +433,61 @@ function sleep(ms: number): Promise<void> {
 }
 
 async function beat1(ctx: BeatContext): Promise<BeatCapture> {
+  // The device boots on the slot.cfg the demo device really has - no update
+  // has run yet, so this is the untouched device: A active, B not acked.
   const boot = ctx.deps.boot(ctx.device.slotCfg);
-  // The slot's own relayd serves the update object: that is where the
-  // manifest is accepted or rejected, not in this host process.
-  const push = ctx.device.push(ctx.deps.root, ctx.keyDir, ctx.good, ctx.payload);
   const slot = serialSlot(boot.serial);
+  // The slot's own relayd serves the update object: the checked-in signed
+  // manifest (manifests/good.json, pinned dev key) is verified there by the
+  // same verifier the CLI and relayd share - not in this host process.
+  // It runs on a scratch copy of the slot: a relayd that accepts a manifest
+  // writes the image, and this beat must leave the device untouched so beat 2
+  // is really the first write of the candidate.
+  const scratch = new DemoDevice(join(ctx.workDir, 'beat1'));
+  const push = scratch.push(ctx.deps.root, join(ctx.deps.root, 'keys'), checkedInManifest(ctx), ctx.payload);
+  const cfg = readSlotCfg(ctx.device.slotCfg).cfg;
   // The slot is never a launcher argument: the QEMU argv must not carry one.
   const slotArg = boot.qemuArgs.find((arg) => /^slot/i.test(arg));
   return {
     serial: boot.serial,
+    console: push.log,
     status: {
       serial_slot: slot ?? 'none',
       pps_object: PPS_UPDATE_PATH,
       pps_state: push.state,
       signature_status: push.signatureStatus,
-      // The run's own signed manifest: named by what it is, never by a temp path.
-      manifest: 'good.json (signed for this run)',
+      // The checked-in manifest and the pinned key.
+      manifest: 'manifests/good.json (checked in, pinned dev key)',
+      bytes_written: push.bytesWritten,
+      device_slot_b_ok: cfg.slot_b_ok,
       qemu_slot_argument: slotArg ?? 'none',
     },
-    ok: slot === 'A' && push.state === 'ready' && push.signatureStatus === 'PASS' && slotArg === undefined,
+    ok:
+      slot === 'A' &&
+      push.state === 'ready' &&
+      push.signatureStatus === 'PASS' &&
+      // The device itself was not updated by the acceptance.
+      cfg.slot_b_ok === '0' &&
+      slotArg === undefined,
   };
 }
 
+/** Path of the checked-in signed manifest, relative to the repo root. */
+function checkedInManifest(ctx: BeatContext): string {
+  return join(ctx.deps.root, 'manifests', 'good.json');
+}
+
 async function beat2(ctx: BeatContext): Promise<BeatCapture> {
+  // The device state beat 1 left: B was never acked, so this push is the
+  // first write of B - the progress below is the whole image streaming in.
+  const before = readSlotCfg(ctx.device.slotCfg).cfg.slot_b_ok;
   const push = ctx.device.push(ctx.deps.root, ctx.keyDir, ctx.good, ctx.payload);
   const cfg = readSlotCfg(ctx.device.slotCfg).cfg;
   // The same push through the real CLI, on a copy of the device state.
   const cliDir = join(ctx.workDir, 'beat2');
   mkdirSync(cliDir, { recursive: true });
   const cliCfg = join(cliDir, 'slot.cfg');
-  writeSlotCfg(cliCfg, { slot_a_ok: '1', slot_b_ok: '0', active_slot: 'A', boot_count_a: '1', boot_count_b: '0', last_boot_result: 'ok' });
+  writeSlotCfg(cliCfg, { slot_a_ok: '1', slot_b_ok: before, active_slot: 'A', boot_count_a: '1', boot_count_b: '0', last_boot_result: 'ok' });
   const cli = ctx.relay(['push', '--slot', 'B', '--manifest', ctx.good, '--payload', ctx.payload, '--slot-cfg', cliCfg, '--root', ctx.deps.root, '--key-dir', ctx.keyDir]);
   const cliProgress = cli.stdout.split('\n').filter((line) => line.startsWith('progress bytes_written='));
   return {
@@ -476,10 +504,12 @@ async function beat2(ctx: BeatContext): Promise<BeatCapture> {
       progress: push.progress.join(','),
       cli_exit: String(cli.status),
       cli_progress_lines: String(cliProgress.length),
+      slot_b_ok_before: before,
       slot_b_ok: cfg.slot_b_ok,
       manifest_hash: cfg.manifest_hash ?? 'none',
     },
     ok:
+      before === '0' &&
       push.state === 'ready' &&
       push.signatureStatus === 'PASS' &&
       cfg.slot_b_ok === '1' &&
@@ -522,18 +552,18 @@ async function beat3(ctx: BeatContext): Promise<BeatCapture> {
       slot === 'A' &&
       cut.hitAt === cut.targetBytes &&
       cut.relay.state === 'incomplete_write' &&
-      // The CLI reports the update as unfinished - the exact state word
-      // depends on where the cut landed (verifying / writing / incomplete).
-      cliState !== undefined &&
-      cliState !== 'idle' &&
-      cliState !== 'ready' &&
+      // The CLI reports the update as unfinished, with the same word relayd
+      // uses: a non-final update_state in slot.cfg is incomplete_write.
+      cliState === 'incomplete_write' &&
       cut.relay.slot_b_ok === '0' &&
       cut.slotCfgVerified,
   };
 }
 
 async function beat4(ctx: BeatContext): Promise<BeatCapture> {
-  // The device state is what the earlier beats left: B was acked by beat 2.
+  // The device state is what the earlier beats left. After the power cut
+  // (beat 3) B is not bootable - the cut took the ack away - so this beat
+  // boots the very state the cut left.
   const before = readSlotCfg(ctx.device.slotCfg).cfg.slot_b_ok;
   const push = ctx.device.push(ctx.deps.root, ctx.keyDir, ctx.bad, ctx.payload);
   const after = readSlotCfg(ctx.device.slotCfg).cfg.slot_b_ok;
@@ -542,6 +572,9 @@ async function beat4(ctx: BeatContext): Promise<BeatCapture> {
   const slot = serialSlot(boot.serial);
   return {
     serial: boot.serial,
+    // relayd's own log lines: the rejection is read off the console, not
+    // only summarized in the status.
+    console: push.log,
     status: {
       slot_b_ok_before: before,
       state: push.state,
@@ -550,8 +583,10 @@ async function beat4(ctx: BeatContext): Promise<BeatCapture> {
       slot_b_ok_after: after,
       next_boot: slot ?? 'none',
     },
+    // `before` is whatever the earlier beats left - 0 after a power cut, 1
+    // after a clean write - so it is reported, not asserted: the claim is that
+    // the rejection leaves B unbootable and the next boot is A.
     ok:
-      before === '1' &&
       mismatch &&
       push.state === 'rejected' &&
       push.signatureStatus === 'FAIL' &&
@@ -561,35 +596,38 @@ async function beat4(ctx: BeatContext): Promise<BeatCapture> {
 }
 
 async function beat5(ctx: BeatContext): Promise<BeatCapture> {
-  let heartbeats = 0;
-  // A short period so the demo does not wait a second per beat. The period
-  // relayd promises on a device is HEARTBEAT_MS (1 s); the 1 s period itself
-  // is proven by test/ham-rollback with a fake clock.
+  const beats: number[] = [];
+  const started = performance.now();
+  // relayd's own heartbeat, at the 1 s period it promises on a device: HAM
+  // supervises exactly this beat, not a copy of it.
   const push = ctx.device.push(ctx.deps.root, ctx.keyDir, ctx.good, ctx.payload, {
-    heartbeatMs: heartbeatMs(),
+    heartbeatMs: HEARTBEAT_MS,
     onHeartbeat: () => {
-      heartbeats += 1;
+      beats.push(performance.now());
     },
   });
-  // The boot happens while relayd is still beating: B's relayd is alive.
+  // The B boot happens while relayd is still beating: B's relayd is alive.
   const bootRecord = recordBoot(ctx.device.slotCfg, 'B');
   const boot = ctx.deps.boot(ctx.device.slotCfg);
   const slot = serialSlot(boot.serial);
-  const beatsAtBoot = heartbeats;
-  await sleep(60);
-  const beatsAfterBoot = heartbeats;
+  const beatsAtBoot = beats.length;
+  // Wait for the next period: one more beat proves the heartbeat keeps
+  // running after the boot (the beat is what HAM counts).
+  await sleep(HEARTBEAT_MS + 100);
+  const beatsAfterBoot = beats.length;
   push.relayd.stopHeartbeat();
+  const spacing = beats.length > 1 ? Math.round((beats.at(-1)! - beats[0]) / (beats.length - 1)) : 0;
   return {
     serial: boot.serial,
     console: [
-      `relayd: heartbeat every ${heartbeatMs()} ms (device period ${HEARTBEAT_MS} ms): ${beatsAtBoot} beats before the B boot, ${beatsAfterBoot} after it`,
+      `relayd: heartbeat every ${HEARTBEAT_MS} ms (measured spacing ${spacing} ms over ${beats.length} beats): ${beatsAtBoot} beats before the B boot, ${beatsAfterBoot} after it (${Math.round(performance.now() - started)} ms)`,
       ...push.log,
     ],
     status: {
       state: push.state,
       slot_b_ok: readSlotCfg(ctx.device.slotCfg).cfg.slot_b_ok,
       heartbeat_period_ms: String(HEARTBEAT_MS),
-      demo_heartbeat_period_ms: String(heartbeatMs()),
+      measured_heartbeat_spacing_ms: String(spacing),
       heartbeats_before_boot: String(beatsAtBoot),
       heartbeats_after_boot: String(beatsAfterBoot),
       boot_count_b: String(bootRecord.bootCount),
@@ -600,45 +638,64 @@ async function beat5(ctx: BeatContext): Promise<BeatCapture> {
       slot === 'B' &&
       beatsAtBoot >= 1 &&
       beatsAfterBoot > beatsAtBoot &&
-      HEARTBEAT_MS === 1_000,
+      // Two beats a period apart: the period is the 1 s relayd promises.
+      spacing >= HEARTBEAT_MS - 100 &&
+      spacing <= HEARTBEAT_MS + 400,
   };
 }
 
-/** The demo's short heartbeat period (see beat 5). */
-function heartbeatMs(): number {
-  return 20;
-}
-
+/**
+ * Beat 6: HAM watches relayd's heartbeat, relayd stops, HAM rolls back.
+ *
+ * The supervisor is wired to the beat of a real relayd (the same 1 s
+ * heartbeat beat 5 started): HAM's `beat()` is relayd's `onHeartbeat`, and its
+ * clock is the demo's clock. Then the heartbeat is stopped and the watchdog
+ * is ticked once per period - exactly 3 misses later it runs the rollback.
+ */
 async function beat6(ctx: BeatContext): Promise<BeatCapture> {
   const rollbackLog = join(ctx.device.dir, 'rollback.log');
-  let t = 0;
-  const ham = new HamSupervisor({
-    now: () => t,
-    rollback: (reason) => runRollback(ctx, reason, rollbackLog),
-    log: () => {},
-  });
   const hamLog: string[] = [];
-  ham.beat();
-  for (let i = 0; i < HEARTBEAT_MISS_LIMIT; i += 1) {
-    t += HEARTBEAT_MS;
-    const status = ham.tick();
-    hamLog.push(`ham: t=${t} ms misses=${status.misses}/${HEARTBEAT_MISS_LIMIT} rolled_back=${status.rolledBack}`);
+  const ham = new HamSupervisor({
+    now: () => Date.now(),
+    rollback: (reason) => runRollback(ctx, reason, rollbackLog),
+    log: (line) => hamLog.push(line),
+  });
+  // The heartbeat HAM supervises is relayd's own: start it, let it beat, stop it.
+  const relayd = ctx.device.push(ctx.deps.root, ctx.keyDir, ctx.good, ctx.payload, {
+    heartbeatMs: HEARTBEAT_MS,
+    onHeartbeat: () => ham.beat(),
+  }).relayd;
+  await sleep(HEARTBEAT_MS + 100);
+  const beatsSeen = ham.status.lastBeat !== undefined ? 1 : 0;
+  relayd.stopHeartbeat();
+  // HAM watches the candidate as the slot the device runs. Beat 5 booted it;
+  // when this beat is played alone the device never booted B, so record that
+  // boot here - otherwise the rollback would run from A and "roll back" to a
+  // B that was never running.
+  if (activeSlot(readSlotCfg(ctx.device.slotCfg).cfg) !== 'B') {
+    recordBoot(ctx.device.slotCfg, 'B');
+  }
+  const lastBeat = ham.status.lastBeat ?? 0;
+  for (let i = 1; i <= HEARTBEAT_MISS_LIMIT; i += 1) {
+    ham.tick(lastBeat + i * HEARTBEAT_MS);
   }
   const bootCountB = Number(readSlotCfg(ctx.device.slotCfg).cfg.boot_count_b ?? '0');
   const cfg = readSlotCfg(ctx.device.slotCfg).cfg;
   const boot = ctx.deps.boot(ctx.device.slotCfg);
   const slot = serialSlot(boot.serial);
-  // After a rollback the device boots A: the reason and B's boot count are
-  // in slot.cfg, which `relay status` prints - the CLI is the reader here.
+  // After a rollback the device boots A. The serial boot shows the banner and
+  // the disk's metadata; the reason and the boot counts are slot.cfg fields,
+  // printed by `relay status` - the CLI is the reader here.
   const status = ctx.relay(['status', '--slot-cfg', ctx.device.slotCfg]);
   const reason = cliField(status, 'last_rollback_reason') ?? 'none';
-  const serialBootCountB = /boot_count_b=(\d+)/.exec(status.stdout)?.[1] ?? 'none';
+  const statusBootCountB = /boot_count_b=(\d+)/.exec(status.stdout)?.[1] ?? 'none';
   const events = readRollbackLog(rollbackLog);
   const statusLines = cliBlock(status, ctx.deps.root, ctx.workDir);
   statusLines[0] = statusLines[0].replace(ctx.device.slotCfg, 'slot.cfg');
   return {
     serial: `${boot.serial}\n${statusLines.join('\n')}\n`,
     console: [
+      `relayd: ${beatsSeen} heartbeat(s) delivered to HAM, then the heartbeat stopped`,
       ...hamLog,
       ...events.map((event) => `rollback ${event.from_slot}->${event.to_slot} ${event.reason}`),
     ],
@@ -651,11 +708,14 @@ async function beat6(ctx: BeatContext): Promise<BeatCapture> {
       active_slot: cfg.active_slot,
       rollback_events: String(events.length),
       next_boot: slot ?? 'none',
-      serial_rollback_reason: reason,
-      serial_boot_count_b: serialBootCountB,
+      // These two come from `relay status` reading slot.cfg, not from the
+      // serial console: the names say so.
+      status_rollback_reason: reason,
+      status_boot_count_b: statusBootCountB,
     },
     ok:
       ham.status.rolledBack &&
+      beatsSeen === 1 &&
       cfg.slot_b_ok === '0' &&
       slot === 'A' &&
       reason === 'health_timeout' &&
@@ -663,7 +723,7 @@ async function beat6(ctx: BeatContext): Promise<BeatCapture> {
       events[0].reason === 'health_timeout' &&
       // The boot count is bounded by the policy, not by "3 or less".
       bootCountB <= 3 &&
-      Number(serialBootCountB) === bootCountB,
+      Number(statusBootCountB) === bootCountB,
   };
 }
 
@@ -688,15 +748,23 @@ async function beat7(ctx: BeatContext): Promise<BeatCapture> {
   // signature that is not PASS is FAIL when it was rejected and NONE when it
   // never verified - a rejection must not be reported as "no signature".
   const signature = cfg.signature_status === 'PASS' ? 'PASS' : cfg.signature_status === 'FAIL' ? 'FAIL' : 'NONE';
+  const lastEvent = events.at(-1) ?? null;
+  const active = activeSlot(cfg);
   const live: AttestationRecord = {
     device_id: 'qnx-dev-01',
-    active_slot: activeSlot(cfg),
+    active_slot: active,
     candidate_slot: 'B',
     manifest_hash: cfg.manifest_hash ?? imageHash(readFileSync(ctx.payload)),
     signature_status: signature,
-    boot_count: bootCount(cfg, activeSlot(cfg)),
-    last_rollback: events.at(-1) ?? null,
-    update_state: cfg.update_state ?? 'none',
+    boot_count: bootCount(cfg, active),
+    last_rollback: lastEvent,
+    // The update state as the device really is (a non-final one is an
+    // unfinished update), and - the one thing a record cannot say by itself -
+    // whether the device just gave up on the candidate.
+    update_state: reportedUpdateState(cfg.update_state),
+    ...(lastEvent !== null && lastEvent.to_slot === active && lastEvent.from_slot !== active
+      ? { rolled_back_from: lastEvent.from_slot }
+      : {}),
     source: 'live',
   };
   writeFileSync(join(fleetDir, 'qnx-dev-01.json'), `${JSON.stringify(live, null, 2)}\n`);
@@ -723,6 +791,11 @@ async function beat7(ctx: BeatContext): Promise<BeatCapture> {
       ...cliBlock(md, ctx.deps.root).map((line) => line.replace(fleetDir, 'attestations')),
       `$ relay attest --fleet attestations --json`,
       `(${json.split('\n').length} lines of JSON, exit ${jsonRun.status})`,
+      // The live device is PASS because it is not running the candidate any
+      // more - it was rolled back a step ago. Said out loud, not hidden.
+      liveRecord?.rolled_back_from !== undefined
+        ? `note: qnx-dev-01 is ${liveRecord.verdict} on slot ${liveRecord.active_slot} after rolling back from ${liveRecord.rolled_back_from} - the candidate is not running`
+        : `note: qnx-dev-01 is ${liveRecord?.verdict ?? 'none'} on slot ${liveRecord?.active_slot ?? 'none'}`,
     ],
     status: {
       // Relative to the run's scratch dir: the artifact is checked in and
@@ -858,10 +931,19 @@ export async function runDemo(deps: DemoDeps, options: DemoOptions = {}): Promis
         ok: true,
         elapsedMs: now() - beatStarted,
         status: live.status,
-        // Every beat has console evidence: a beat that boots nothing echoes
-        // the device lines it ran (relayd, HAM, attest), so its recording is
-        // readable on the serial artifact too.
-        serial: live.serial ?? [`step ${beat.id} - ${beat.title}`, ...(live.console ?? [])].join('\n') + '\n',
+        // Both kinds of evidence are kept. The serial log is the boot (QEMU),
+        // the console is what ran beside it (relayd's log lines, HAM's miss
+        // count, the rollback event, the attest report) - a beat that has a
+        // serial still keeps its console, or the attestation mismatch, the
+        // heartbeat and the 1/3..3/3 misses would vanish from the artifacts.
+        serial: [
+          ...(live.serial !== undefined ? [live.serial.replace(/\n+$/, '')] : []),
+          ...(live.console !== undefined && live.console.length > 0
+            ? [`--- console ---`, ...live.console]
+            : live.serial === undefined
+              ? [`step ${beat.id} - ${beat.title}`]
+              : []),
+        ].join('\n') + '\n',
         ...(live.markdown !== undefined ? { markdown: live.markdown } : {}),
         ...(live.json !== undefined ? { json: live.json } : {}),
       };

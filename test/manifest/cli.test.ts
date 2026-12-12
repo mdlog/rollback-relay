@@ -1,10 +1,12 @@
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { attestFleet, renderJson, renderMarkdown } from '../../src/attestation';
 import { readSlotCfg, writeSlotCfg } from '../../src/slotcfg';
 import { repoRoot } from '../helpers/boot';
 import { runRelayCli } from '../helpers/manifest';
+
 
 /**
  * S5 in the relay CLI: `relay verify` and `relay push` run the same verifier
@@ -83,5 +85,47 @@ describe('relay push', () => {
     expect(result.stdout).toContain('attestation mismatch');
     expect(result.stdout).toContain('slot_b_ok=0');
     expect(readSlotCfg(slotCfg).cfg.slot_b_ok).toBe('0');
+  });
+});
+
+describe('attestation report of a rollback record', () => {
+  /** A copy of the all-pass fleet whose qnx-dev-01 just rolled back off B. */
+  function rolledBackFleet(): string {
+    const dir = mkdtempSync(join(tmpdir(), 'rollback-relay-attest-'));
+    const record = {
+      device_id: 'qnx-dev-01',
+      active_slot: 'A',
+      candidate_slot: 'B',
+      manifest_hash: `sha256:${'d4'.repeat(32)}`,
+      signature_status: 'PASS',
+      boot_count: 1,
+      last_rollback: {
+        from_slot: 'B',
+        to_slot: 'A',
+        reason: 'health_timeout',
+        boot_count_at_failure: 1,
+        timestamp: '2026-12-12T00:00:00Z',
+      },
+      update_state: 'ready',
+      rolled_back_from: 'B',
+      source: 'live',
+    };
+    writeFileSync(join(dir, 'qnx-dev-01.json'), `${JSON.stringify(record)}\n`);
+    return dir;
+  }
+
+  it('keeps the rollback visible: it is in the table, the JSON and the report', () => {
+    const report = attestFleet(rolledBackFleet());
+    const record = report.records[0];
+
+    // The PRD rule: a device that is not running the candidate is not FAIL
+    // for it...
+    expect(record.verdict).toBe('PASS');
+    // ...but the record says it gave up on B, in both renderings - a PASS
+    // right after a rollback is never silent.
+    expect(record.rolled_back_from).toBe('B');
+    expect(renderJson(report)).toContain('"rolled_back_from": "B"');
+    expect(renderMarkdown(report)).toContain('| B->A (health_timeout) |');
+    expect(renderMarkdown(report)).toContain('$ relay attest --fleet ' + report.fleetDir);
   });
 });

@@ -53,11 +53,20 @@ function bootDisk(dir: string, diskPath: string, slotCfgPath: string, slotImage:
     stdio: 'pipe',
   });
 
-  // The booted slot's own relayd starts on the disk's slot.cfg and its PPS
-  // object is the evidence the serial log cannot carry. It is read only: a
-  // fresh daemon would see the interrupted update and rewrite slot.cfg
-  // (incomplete_write), which is a side effect, not the booted state.
+  // The booted slot's own relayd and its PPS object: the evidence the serial
+  // log cannot carry. It is read only - `start()` is never called, so a fresh
+  // daemon does not see an interrupted update and rewrite slot.cfg
+  // (incomplete_write), which would be a side effect, not the booted state.
+  // The object is seeded from what the device persisted, so it shows the
+  // update the slot really accepted (ready/PASS) instead of a bare daemon's
+  // idle/NONE, which would read as "B was never verified".
+  const cfg = readSlotCfg(slotCfgPath).cfg;
   const relayd = createRelayd({ slotCfgPath, slotDevice: new FileSlotDevice(slotImage, POWER_FAIL_SLOT_SIZE), log: () => {} });
+  relayd.pps.publish({
+    state: cfg.update_state ?? 'idle',
+    signature_status: cfg.signature_status ?? 'NONE',
+    bytes_written: cfg.bytes_written ?? '0',
+  });
   const pps = `pps ${relayd.pps.path}: state=${relayd.pps.read('state')} signature_status=${relayd.pps.read('signature_status')} bytes_written=${relayd.pps.read('bytes_written')} slot_b_ok=${relayd.slotBok}`;
 
   const serial = `${readFileSync(serialPath, 'utf8').replace(/\r\n/g, '\n').replace(/\n$/, '')}\n${pps}\n`;
@@ -68,7 +77,9 @@ function bootDisk(dir: string, diskPath: string, slotCfgPath: string, slotImage:
 export function createLiveDemoDeps(workDir: string = mkdtempSync(join(tmpdir(), 'rollback-relay-demo-'))): DemoDeps {
   mkdirSync(workDir, { recursive: true });
   const diskPath = join(workDir, 'boot-disk.img');
-  const deviceSlotCfg = join(workDir, 'device-slot.cfg');
+  // The same slot.cfg the demo device (src/demo.ts DemoDevice) reads and
+  // writes: a power cut has to land on the device state, not on a copy.
+  const deviceSlotCfg = join(workDir, 'device', 'slot.cfg');
   const deviceSlotImage = join(workDir, 'device-slot-b.raw');
   // The disk exists once; every boot installs the device's slot.cfg on it and
   // reboots it unchanged. Its initial slot.cfg is never read - the first boot
@@ -101,8 +112,10 @@ export function createLiveDemoDeps(workDir: string = mkdtempSync(join(tmpdir(), 
       };
     },
     applyPowerFail: (capture) => {
-      // The post-cut slot.cfg becomes the device state, so the next demo boot
-      // reads exactly what the power cut left behind.
+      // The post-cut slot.cfg becomes the device state - the file DemoDevice
+      // reads - so the next demo boot reads exactly what the power cut left
+      // behind (slot_b_ok=0, the unfinished update_state).
+      mkdirSync(join(workDir, 'device'), { recursive: true });
       copyFileSync(capture.slotCfgPath, deviceSlotCfg);
     },
   };

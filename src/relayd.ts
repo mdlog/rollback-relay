@@ -3,8 +3,14 @@
  *
  * relayd owns the update object and walks the update state machine:
  *
- *   idle --write--> writing --write done--> verifying --verified--> ready
- *                                        \--rejected--> rejected
+ *   idle --write--> writing --image written--> verifying --verified--> ready
+ *                                        \--rejected / incomplete--> ...
+ *
+ * The manifest is verified while the update is still `writing`, before a byte
+ * reaches the slot; `verifying` is the post-write re-read and re-hash of what
+ * the slot really holds. So every bytes_written progress delta is published
+ * under state=writing, and a power cut mid-write is durably recorded as
+ * `writing`, never as `verifying`.
  *
  * Every transition is published to the object (only changed attributes) and
  * logged as `relayd: state <from> -> <to>`, so a client polling
@@ -40,7 +46,22 @@ export type SignatureStatus = 'NONE' | 'PENDING' | 'PASS' | 'FAIL';
  * Update states an update never leaves again. Anything else in slot.cfg on
  * start means the device stopped while an update was running.
  */
-const FINAL_UPDATE_STATES = new Set(['ready', 'rejected', 'incomplete_write']);
+export const FINAL_UPDATE_STATES = ['ready', 'rejected', 'incomplete_write'] as const;
+
+const FINAL_UPDATE_STATE_SET = new Set<string>(FINAL_UPDATE_STATES);
+
+/**
+ * The update state as a reader (relayd on start, `relay status`) should
+ * report it: a state that is not final belongs to an update that did not
+ * finish - a power cut leaves `writing` or `verifying` behind - so it is
+ * reported as incomplete_write. An absent state means no update ever ran.
+ */
+export function reportedUpdateState(state: string | undefined): string {
+  if (state === undefined || state === '') {
+    return 'none';
+  }
+  return FINAL_UPDATE_STATE_SET.has(state) ? state : 'incomplete_write';
+}
 
 export interface RelaydOptions {
   /** Object path, default /pps/relay/update. */
@@ -214,7 +235,7 @@ export class Relayd {
     }
     const { cfg } = readSlotCfg(this.slotCfgPath);
     const state = cfg.update_state;
-    if (state === undefined || state === '' || FINAL_UPDATE_STATES.has(state)) {
+    if (state === undefined || state === '' || FINAL_UPDATE_STATE_SET.has(state)) {
       return undefined;
     }
     const status = cfg.signature_status;
@@ -320,9 +341,15 @@ export class Relayd {
 
   /**
    * A client write to /pps/relay/update. The write starts an update job:
-   * idle -> writing -> verifying, then ready (manifest verified, image
-   * written and re-verified) or rejected (attestation mismatch). A write that
-   * dies after it was accepted ends in incomplete_write.
+   * idle -> writing, then verifying once the image is written, then ready
+   * (manifest verified, image written and re-verified) or rejected
+   * (attestation mismatch). A write that dies after it was accepted ends in
+   * incomplete_write.
+   *
+   * The order is the claim: the manifest is verified before anything is
+   * written (an unverified image never reaches a slot), the image is streamed
+   * and journaled as `writing` progress, and only a completed write moves to
+   * `verifying` for the post-write re-hash.
    */
   handleWrite(payload: string): void {
     let fields: PpsAttributes;
@@ -359,9 +386,10 @@ export class Relayd {
       return;
     }
 
-    this.transition('verifying', { signature_status: 'PENDING' });
-
     // Verify before writing anything: an unverified image never reaches a slot.
+    // The update is still `writing` here - the state only says what relayd is
+    // really doing, so a progress delta is never published as `verifying`.
+    this.pps.publish({ signature_status: 'PENDING' });
     const outcome = verifyManifest(manifestText, { payload: image, keyDir: this.keyDir });
     if (!outcome.ok) {
       this.reject(`attestation mismatch (${outcome.reason}: ${outcome.detail})`);
@@ -397,6 +425,9 @@ export class Relayd {
       this.incomplete(`truncated write: ${written}/${image.length} bytes accepted`);
       return;
     }
+
+    // The write finished: what is now on the slot is checked against the image.
+    this.transition('verifying');
 
     // Post-write verification: read the slot back and hash what is really there.
     const expected = imageHash(image);

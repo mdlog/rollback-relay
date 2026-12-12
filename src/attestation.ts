@@ -59,6 +59,12 @@ export interface AttestationRecord {
   boot_count: number;
   last_rollback: RollbackEvent | null;
   update_state: string;
+  /**
+   * The slot the device just gave up on, when the last rollback moved the
+   * device off it. Optional: without it a record only says the device is not
+   * *running* the candidate, not that the candidate was abandoned.
+   */
+  rolled_back_from?: Slot;
   source: RecordSource;
 }
 
@@ -70,6 +76,8 @@ export interface EvaluatedRecord extends AttestationRecord {
 }
 
 export interface AttestationReport {
+  /** The fleet directory the records were read from (as given). */
+  fleetDir?: string;
   /** Records, sorted by device id so two runs of the same fleet are identical. */
   records: EvaluatedRecord[];
   /** Rollback events from the log and from the records, oldest first. */
@@ -180,6 +188,10 @@ export function parseAttestationRecord(text: string, where = '<record>'): Attest
   if (typeof source !== 'string' || !(RECORD_SOURCES as readonly string[]).includes(source)) {
     throw new Error(`${where}: source must be live or replay`);
   }
+  const rolledBackFrom = v.rolled_back_from;
+  if (rolledBackFrom !== undefined && (typeof rolledBackFrom !== 'string' || !SLOTS.has(rolledBackFrom))) {
+    throw new Error(`${where}: rolled_back_from must be A or B`);
+  }
   return {
     device_id: deviceId,
     active_slot: active as Slot,
@@ -190,6 +202,7 @@ export function parseAttestationRecord(text: string, where = '<record>'): Attest
     last_rollback: parseRollback(v.last_rollback, where),
     update_state:
       typeof v.update_state === 'string' && v.update_state !== '' ? v.update_state : 'none',
+    ...(rolledBackFrom !== undefined ? { rolled_back_from: rolledBackFrom as Slot } : {}),
     source: source as RecordSource,
   };
 }
@@ -262,6 +275,7 @@ export function buildReport(
   records: AttestationRecord[],
   rollbackLog: RollbackEvent[] = [],
   warnings: string[] = [],
+  fleetDir?: string,
 ): AttestationReport {
   const evaluated = records
     .map(evaluateRecord)
@@ -271,6 +285,7 @@ export function buildReport(
   // With no records there is nothing attested: that is a failure, not a pass.
   const verdict: Verdict = fail === 0 && evaluated.length > 0 ? 'PASS' : 'FAIL';
   return {
+    ...(fleetDir !== undefined ? { fleetDir } : {}),
     records: evaluated,
     rollbackLog: [...rollbackLog, ...rollbackEventsFromRecords(evaluated)],
     summary: {
@@ -289,7 +304,7 @@ export function buildReport(
 /** Load a fleet directory and build its report. */
 export function attestFleet(dir: string, rollbackLog: RollbackEvent[] = []): AttestationReport {
   const { records, warnings } = loadAttestationRecords(dir);
-  return buildReport(records, rollbackLog, warnings);
+  return buildReport(records, rollbackLog, warnings, dir);
 }
 
 /** Short manifest column: the first 12 hex digits after `sha256:`. */
@@ -309,7 +324,8 @@ export function renderMarkdown(report: AttestationReport): string {
   lines.push('');
   lines.push('---');
   lines.push('');
-  lines.push('$ relay attest --fleet ./attestations');
+  // The command echo names the directory the report was really built from.
+  lines.push(`$ relay attest --fleet ${report.fleetDir ?? './attestations'}`);
   lines.push(
     `${summary.total} records: ${summary.pass} PASS, ${summary.fail} FAIL -> exit ${report.exitCode}`,
   );
@@ -373,6 +389,7 @@ export function renderJson(report: AttestationReport): string {
       last_rollback: record.last_rollback,
       manifest_hash: record.manifest_hash,
       reasons: record.reasons,
+      rolled_back_from: record.rolled_back_from ?? null,
       signature_status: record.signature_status,
       source: record.source,
       update_state: record.update_state,

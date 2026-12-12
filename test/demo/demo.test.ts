@@ -89,9 +89,34 @@ describe('the 7-step demo end to end on QEMU', () => {
     expect(doc.ok).toBe(true);
     expect(doc.under_budget).toBe(true);
     expect(doc.beats).toHaveLength(7);
+    // The device state carries across beats: the power cut (step 3) took the
+    // ack away, so step 4 boots a B that is already unbootable - not a reset
+    // device that claims slot_b_ok=1 again.
+    const step = (id: number) => doc.beats.find((beat: { id: number }) => beat.id === id);
+    expect(step(3).status.slot_b_ok).toBe('0');
+    expect(step(4).status.slot_b_ok_before).toBe('0');
     const attest = doc.beats.find((beat: { id: number }) => beat.id === 7);
     expect(attest.report.summary).toEqual({ total: 3, pass: 1, fail: 2, live: 1, replay: 2 });
     expect(attest.report.records.filter((r: { source: string }) => r.source === 'replay')).toHaveLength(2);
+  });
+
+  it('keeps the console evidence of a beat that also has a serial log', { timeout: 300_000 }, async () => {
+    const run = await runDemo(createLiveDemoDeps(workDir()), { beats: [4, 6] });
+    const byId = Object.fromEntries(run.beats.map((beat) => [beat.id, beat]));
+
+    // Both beats boot (serial) and both ran something beside the boot
+    // (console). The artifact must carry the two together.
+    for (const id of [4, 6]) {
+      expect(byId[id].source).toBe('live');
+      expect(byId[id].serial).toContain('Booting slot');
+      expect(byId[id].serial).toContain('--- console ---');
+    }
+    // relayd's own rejection line, not just a status field.
+    expect(byId[4].serial).toContain('attestation mismatch');
+    // HAM's exact miss count and the event it produced.
+    expect(byId[6].serial).toContain('ham: missed heartbeat 1/3');
+    expect(byId[6].serial).toContain('ham: missed heartbeat 3/3');
+    expect(byId[6].serial).toContain('rollback B->A health_timeout');
   });
 
   it('does the real device work: the good write acks B, the bad manifest clears it, HAM rolls back', { timeout: 300_000 }, async () => {
@@ -103,7 +128,8 @@ describe('the 7-step demo end to end on QEMU', () => {
     expect(byId[2].status.state).toBe('ready');
     expect(byId[2].status.signature_status).toBe('PASS');
     expect(byId[2].status.slot_b_ok).toBe('1');
-    // Step 4: the bad signature is rejected and takes the ack away.
+    // Step 4: the bad signature is rejected and takes the ack away. This
+    // subset skips the power cut, so B is still acked from step 2.
     expect(byId[4].status.attestation).toBe('mismatch');
     expect(byId[4].status.slot_b_ok_before).toBe('1');
     expect(byId[4].status.slot_b_ok_after).toBe('0');
@@ -113,8 +139,8 @@ describe('the 7-step demo end to end on QEMU', () => {
     expect(byId[6].status.rolled_back).toBe('true');
     expect(byId[6].status.rollback_reason).toBe('health_timeout');
     expect(byId[6].status.next_boot).toBe('A');
-    expect(byId[6].status.serial_rollback_reason).toBe('health_timeout');
-    expect(Number(byId[6].status.serial_boot_count_b)).toBeLessThanOrEqual(3);
+    expect(byId[6].status.status_rollback_reason).toBe('health_timeout');
+    expect(Number(byId[6].status.status_boot_count_b)).toBeLessThanOrEqual(3);
   });
 });
 

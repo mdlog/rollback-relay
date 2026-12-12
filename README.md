@@ -90,7 +90,12 @@ serves at `/pps/relay/update`:
   swaps in the resource-manager implementation behind the same API);
 - a write to the object (`manifest=...`, `payload=...`) drives the state
   machine `idle -> writing -> verifying -> ready`, publishing only changed
-  attributes and logging every transition as `relayd: state <from> -> <to>`;
+  attributes and logging every transition as `relayd: state <from> -> <to>`.
+  The manifest is verified while the update is still `writing`, so every
+  `bytes_written` progress delta is published as `writing`; `verifying` is the
+  post-write re-read and re-hash of the slot, entered only after the image is
+  completely written. A power cut mid-write therefore leaves `writing` on
+  disk, never `verifying`;
 - `bytes_written` tracks the payload size, `signature_status` goes
   `NONE -> PENDING -> PASS` (the real SHA-256 + ed25519 verdict arrives in S5),
   and a write missing `manifest` or `payload` ends in `rejected`.
@@ -129,6 +134,10 @@ writes to `/pps/relay/update` through an in-process relayd and prints every
 `bytes_written` progress line; `relay sign` signs with a private key file you
 manage; `relay status` prints `slot.cfg` (active slot, manifest hash,
 signature status, boot counts, update state and the last rollback reason).
+A non-final `update_state` (`writing`, `verifying`) is reported as
+`incomplete_write` - the update did not finish - and `boot_info` names the
+slot the boot path would pick from the same flags (B only when acked and under
+its boot limit), which is not always `active_slot`.
 
 `bin/relay` is a bash shim: it runs the TypeScript sources through the local
 vite-node (`bin/relay.ts` is the entry), because plain `node` cannot import
@@ -141,7 +150,9 @@ Markdown (default) or JSON. Exit codes: 0 every record PASS, 1 any FAIL (or
 no records), 2 usage error. A record is PASS only when its signature
 verified, its update finished `ready` and the device is not running the
 unproven candidate; records captured from saved runs carry `source: replay`
-and are labeled as such in both outputs. The fixtures in
+and are labeled as such in both outputs. A record whose device just rolled
+back off a slot carries `rolled_back_from`, so a PASS right after a rollback
+still shows why the candidate is not running. The fixtures in
 `test/fixtures/attestations/` are the labeled captures (all-pass,
 bad-signature, incomplete-write).
 
@@ -215,7 +226,8 @@ only ever saves a real capture: a failing step aborts the capture.
   captures labeled `source: replay` in both the Markdown and the JSON;
 - the report is a CLI, not a fleet server or dashboard;
 - the signer is a per-run dev ed25519 key (the checked-in `keys/signer.pub` has
-  no private half); production would use an HSM;
+  no private half; step 1 accepts the checked-in `manifests/good.json` with
+  it); production would use an HSM;
 - HAM is the supervisor in `src/ham.ts` on a fake clock, not the QNX HAM
   process, and the boot chain is the local QEMU fixture, not Raspberry Pi
   hardware.
@@ -225,9 +237,16 @@ Every beat drives a real module or the real CLI: the console lines showing
 actual output of `bin/relay` run through vite-node - including the HAM
 rollback in step 6, which is the CLI, not a string. Boots are never pre-forced:
 the demo installs the device's slot.cfg on the disk and the expected banner is
-derived from it with the boot rule. The heartbeat in step 5 runs at a short
-period so the demo is quick; the 1 s period is proven with a fake clock in
-`test/ham-rollback`.
+derived from it with the boot rule. The heartbeat in step 5 is relayd's real
+1 s heartbeat (the demo measures the spacing), and HAM in step 6 is wired to
+that same beat: relayd's `onHeartbeat` is HAM's `beat()`, the heartbeat is
+stopped, and the watchdog is ticked once per period until exactly 3 misses
+trigger the rollback.
+
+The serial artifact keeps both kinds of evidence: the boot log and, after a
+`--- console ---` marker, the console lines of the beat (relayd's own log,
+HAM's `misses=1/3..3/3`, the rollback event, the attest report). A beat with a
+serial log never loses its console.
 
 The demo is the real slice of the product: it drives relayd and its PPS
 object, the manifest verifier, HAM, the slot state store and the attestation

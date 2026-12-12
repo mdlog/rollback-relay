@@ -1,11 +1,13 @@
 {
   "beat": 1,
-  "captured_at": "2026-12-12T07:57:18Z",
+  "captured_at": "2026-12-12T09:12:11Z",
   "ok": true,
-  "serial": "Booting slot A\n\nQNX Neutrino 8.0.0  x86_64\n[slot image] startup-x86_64: pid 1\n[slot image] pps: /pps/relay/update\n[slot image] relayd: slot A image\nrelayd: ready\npps /pps/relay/update: state=idle signature_status=NONE bytes_written=0 slot_b_ok=0\n",
+  "serial": "Booting slot A\n\nQNX Neutrino 8.0.0  x86_64\n[slot image] startup-x86_64: pid 1\n[slot image] pps: /pps/relay/update\n[slot image] relayd: slot A image\nrelayd: ready\npps /pps/relay/update: state=idle signature_status=NONE bytes_written=0 slot_b_ok=0\n--- console ---\nrelayd: registered /pps/relay/update\nrelayd: state idle\nrelayd: state idle -> writing\nrelayd: state writing -> verifying\nrelayd: post-write verification OK (sha256:d41d438c379110c7f7b2c561b1f04f26c1b4549110791f8e022f48974280c13e)\nrelayd: state verifying -> ready\n",
   "source": "fallback",
   "status": {
-    "manifest": "good.json (signed for this run)",
+    "bytes_written": "4096",
+    "device_slot_b_ok": "0",
+    "manifest": "manifests/good.json (checked in, pinned dev key)",
     "pps_object": "/pps/relay/update",
     "pps_state": "ready",
     "qemu_slot_argument": "none",

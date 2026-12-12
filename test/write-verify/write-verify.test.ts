@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { runCli } from '../../src/cli';
 import { imageHash, loadSignerKeys } from '../../src/manifest';
 import { PpsDisconnectError } from '../../src/pps';
-import { createRelayd } from '../../src/relayd';
+import { createRelayd, type Relayd } from '../../src/relayd';
 import { readSlotCfg, writeSlotCfg } from '../../src/slotcfg';
 import { FileSlotDevice, type SlotDevice } from '../../src/slotwriter';
 import { repoRoot } from '../helpers/boot';
@@ -117,6 +117,38 @@ describe('relayd writes slot B and acks it only after re-hashing', () => {
     // ...and the re-hash of the slot is the manifest's image_hash.
     expect(imageHash(stored)).toBe(imageHash(PAYLOAD));
     expect(lines.join('\n')).toContain('post-write verification OK');
+  });
+
+  it('every progress delta is published while the state is writing, not verifying', () => {
+    const d = device();
+    const statesAtProgress: string[] = [];
+    const inner = new FileSlotDevice(d.slotPath, SLOT_SIZE);
+    // The state the object really carries when each chunk lands.
+    let relayd: Relayd | undefined;
+    const probing: SlotDevice = {
+      path: d.slotPath,
+      size: SLOT_SIZE,
+      write: (offset, chunk) => {
+        statesAtProgress.push(String(relayd?.state));
+        return inner.write(offset, chunk);
+      },
+      read: () => inner.read(),
+    };
+    relayd = createRelayd({
+      root: d.dir,
+      keyDir: join(d.dir, 'keys'),
+      slotCfgPath: d.slotCfg,
+      slotDevice: probing,
+      log: () => {},
+    });
+    relayd.start();
+    relayd.pps.write(`manifest=${GOOD.replace(/\n/g, ' ')}\npayload=${d.payload}\nslot=B\n`);
+
+    // Progress belongs to the write: the state is `writing` until the image is
+    // written, and only the post-write re-hash runs as `verifying`.
+    expect(statesAtProgress.length).toBeGreaterThan(1);
+    expect(new Set(statesAtProgress)).toEqual(new Set(['writing']));
+    expect(relayd.state).toBe('ready');
   });
 
   it('publishes bytes_written as monotonic progress, one delta per chunk', () => {

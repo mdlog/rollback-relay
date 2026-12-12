@@ -104,6 +104,34 @@ describe('relay status', () => {
     expect(fields.last_rollback_reason).toBe('none');
   });
 
+  it.each(['writing', 'verifying'])(
+    'reports a non-final update_state=%s as incomplete_write after a power cut',
+    (state) => {
+      // A power cut leaves the state relayd was in: the update did not finish.
+      const fields = kv(relay(['status', '--slot-cfg', slotCfgFile({ update_state: state, slot_b_ok: '0', bytes_written: '1536' })]).stdout);
+      expect(fields.update_state).toBe('incomplete_write');
+      // The progress of the cut is still reported, not hidden.
+      expect(fields.bytes_written).toBe('1536');
+    },
+  );
+
+  it.each(['ready', 'rejected', 'incomplete_write'])('keeps the final update_state=%s', (state) => {
+    const fields = kv(relay(['status', '--slot-cfg', slotCfgFile({ update_state: state })]).stdout);
+    expect(fields.update_state).toBe(state);
+  });
+
+  it('boot_info names the slot the boot path would pick, not the active_slot field', () => {
+    // The device may still say active_slot=B while B is no longer bootable
+    // (a rollback or a power cut cleared its ack): the next boot is A.
+    const out = relay(['status', '--slot-cfg', slotCfgFile({ active_slot: 'B', slot_b_ok: '0' })]).stdout;
+    expect(kv(out).active_slot).toBe('B');
+    expect(out).toContain('boot_info: slot=A');
+    // With B acked, the same metadata boots B.
+    expect(relay(['status', '--slot-cfg', slotCfgFile({ active_slot: 'B', slot_b_ok: '1' })]).stdout).toContain(
+      'boot_info: slot=B',
+    );
+  });
+
   it('reports the safe default (slot A) for an unreadable slot.cfg, on stderr', () => {
     const missing = join(mkdtempSync(join(tmpdir(), 'rollback-relay-s9-')), 'missing.cfg');
     const result = relay(['status', '--slot-cfg', missing]);
@@ -144,6 +172,8 @@ describe('relay attest --fleet', () => {
     expect(result.stdout).toContain('qnx-dev-01');
     expect(result.stdout).toContain('qnx-dev-04');
     expect(result.stdout).toContain('=== PASS ===');
+    // The command echo names the directory the report was really read from.
+    expect(result.stdout).toContain(`$ relay attest --fleet ${fixture('all-pass')}`);
   });
 
   it('exits 1 for the bad-signature replay and labels it source: replay', () => {

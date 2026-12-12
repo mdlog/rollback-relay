@@ -71,17 +71,18 @@ describe('relayd PPS resource manager', () => {
     ]);
   });
 
-  it('a write with a readable manifest reaches verifying before the verdict', () => {
+  it('a write with a readable manifest is verified while still writing', () => {
     const { relayd, lines, root } = makeRelayd();
     writeFileSync(join(root, 'manifests.json'), '{"version": 1}\n');
 
     relayd.pps.write('manifest=manifests.json\npayload=boot/slot_b.bin\n');
 
-    // A manifest that parses but does not verify: the verifier ran.
+    // A manifest that parses but does not verify: the verifier ran, before
+    // anything was written - so the update never claimed to be verifying.
     expect(relayd.state).toBe('rejected');
     expect(relayd.pps.read('signature_status')).toBe('FAIL');
     expect(lines.join('\n')).toContain('attestation mismatch');
-    expect(lines.join('\n')).toContain('writing -> verifying');
+    expect(lines.join('\n')).not.toContain('writing -> verifying');
   });
 
   it('completes the transitions within a 10 s timeout', () => {
@@ -96,7 +97,7 @@ describe('relayd PPS resource manager', () => {
     const transitions = lines
       .filter((line) => line.includes('->'))
       .map((line) => line.replace('relayd: state ', ''));
-    expect(transitions).toEqual(['idle -> writing', 'writing -> verifying', 'verifying -> rejected']);
+    expect(transitions).toEqual(['idle -> writing', 'writing -> rejected']);
   });
 
   it('publishes only changed attributes, in order', () => {
@@ -107,7 +108,7 @@ describe('relayd PPS resource manager', () => {
 
     expect(relayd.pps.published).toEqual([
       { state: 'writing' },
-      { state: 'verifying', signature_status: 'PENDING' },
+      { signature_status: 'PENDING' },
       { signature_status: 'FAIL' },
       { state: 'rejected' },
     ]);
