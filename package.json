@@ -2,6 +2,7 @@
   "name": "rollback-relay",
   "version": "0.1.0",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "description": "Signed A/B OTA with automatic rollback and fleet attestation for QNX devices",
   "scripts": {
@@ -17,8 +18,11 @@
     "manifest": "vitest run test/manifest",
     "demo": "vite-node scripts/demo.ts",
     "test:demo": "vitest run test/demo",
-    "verify": "vite-node bin/relay verify --manifest manifests/good.json --payload manifests/slot_b.img",
-    "push": "vite-node bin/relay push --slot B --manifest manifests/good.json --payload manifests/slot_b.img"
+    "verify": "bash bin/relay verify --manifest manifests/good.json --payload manifests/slot_b.img",
+    "push": "bash bin/relay push --slot B --manifest manifests/good.json --payload manifests/slot_b.img",
+    "qnx:test": "make -C qnx host-test",
+    "qnx:build": "bash scripts/qnx/build_vm.sh",
+    "qnx:demo": "bash scripts/qnx/demo_qnx.sh"
   },
   "devDependencies": {
     "typescript": "^5.6.3",

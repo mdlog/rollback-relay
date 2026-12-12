@@ -1,0 +1,2 @@
+state=rejected signature_status=FAIL bytes_written=0
+slot_b_ok=0

@@ -26,7 +26,7 @@
  * - booting QEMU and cutting the power belong to the host harness, injected
  *   through DemoDeps (see test/helpers/demo-env.ts);
  * - the QEMU guest is NOT QNX: it is the 16-bit fixture in boot/target.c that
- *   prints a QNX-style banner, and U-Boot is not executed on the QEMU path
+ *   prints a boot fixture banner, and U-Boot is not executed on the QEMU path
  *   (boot/uboot/boot.cmd is exercised by its own test). This is stated in
  *   DEMO_LIMITATIONS and in every artifact.
  *
@@ -73,11 +73,11 @@ export const FALLBACK_DIR = 'demo/fallbacks';
  * is a fixture and not QNX, and the fleet report has exactly one live record.
  */
 export const DEMO_LIMITATIONS = [
-  'the QEMU guest is NOT QNX: boot/target.c is a 16-bit fixture that prints a QNX-style banner (QNX SDP is not installed here); U-Boot is not executed on the QEMU path - boot/uboot/boot.cmd runs under its own test interpreter',
+  'this host demo\'s QEMU guest is NOT QNX: boot/target.c is a 16-bit boot fixture; U-Boot is not executed on the QEMU path - boot/uboot/boot.cmd runs under its own test interpreter. The QNX 8.0 run is scripts/qnx/demo_qnx.sh (record in demo/qnx-out)',
   'one live QEMU device: the fleet attestation has exactly 1 live record; the other records are replay captures labeled source: replay',
   'the fleet report is a CLI (Markdown + JSON), not a fleet server or dashboard',
   'the signer is a per-run dev ed25519 key pinned in a temp dir (the checked-in keys/signer.pub has no private half); production would keep it in an HSM',
-  'HAM here is the supervisor in src/ham.ts on a fake clock, not the QNX HAM process; the boot chain is the local QEMU fixture, not Raspberry Pi hardware',
+  'HAM in this host demo is the supervisor in src/ham.ts on a fake clock (the QNX 8.0 run uses the QNX HAM process); the boot chain is the local QEMU fixture, not Raspberry Pi hardware',
 ];
 
 export interface DemoBeat {

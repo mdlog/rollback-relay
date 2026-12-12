@@ -3,7 +3,69 @@
 Signed A/B OTA with automatic rollback and a one-command fleet attestation
 report for QNX devices.
 
-Target: QNX 8.0 (QNX SDP 8.0) under QEMU, x86_64 guest.
+**Target: QNX 8.0** - QNX Software Development Platform 8.0 (build 141),
+x86_64, cross-compiled with `qcc` (GCC 12.2, `-Vgcc_ntox86_64`) and booted
+as a `mkqnximage --type=qemu` image under QEMU/KVM. Built and run with the
+free non-commercial QNX Everywhere license.
+
+## On QNX 8.0 (`qnx/`, `scripts/qnx/`)
+
+```sh
+source ~/qnx800/qnxsdp-env.sh   # QNX SDP 8.0, plus the HAM package
+npm run qnx:demo                # build the image, run the 7 steps on QNX
+```
+
+| On the QNX target | What it is |
+|---|---|
+| `slotsel` (`qnx/src/slotsel.c`) | A/B boot selector, run from the image's startup (`post_start`): reads `/data/relay/slot.cfg`, prints `Booting slot A/B`, records the boot, execs that slot's firmware |
+| `relayd` (`qnx/src/relayd_qnx.c`) | update daemon, a QNX **resource manager** at `/dev/relay/update` (`resmgr_attach`, `iofunc`): write a request, read `state::` / `bytes_written::` / `signature_status::` attributes while it streams the image into slot B |
+| `relay` (`qnx/src/relay_cli.c`) | on-device CLI: `status`, `verify`, `push`, `rollback`, `attest` |
+| `fwapp` (`qnx/src/fwapp.c`) | the slot firmware, supervised by **QNX HAM** (`ham_attach_self`, 1 s heartbeat; `CONDHBEATMISSEDHIGH` -> `ham_action_execute` runs `relay rollback --reason=health_timeout --reboot`) |
+| `qnx/src/{slotcfg,manifest,updater,sha256}.c` | the portable core: durable slot.cfg, ed25519 + SHA-256 manifest verification (OpenSSL 3 `libcrypto` from the SDP), the update state machine |
+
+`scripts/qnx/demo_qnx.sh` runs the whole story on a factory-new device and
+checks every step against the QNX serial console:
+
+1. QNX 8.0 boots, `slotsel` picks slot A, firmware 1.0.0 runs under HAM;
+2. a tampered manifest is pushed over SSH: `relayd` rejects it
+   (`attestation mismatch`, `slot_b_ok=0`);
+3. a signed update is pushed: streamed into slot B in 512-byte steps,
+   re-verified after the write, slot B acked;
+4. the device reboots into slot B (firmware 2.0.0-bad);
+5. the firmware stops heartbeating; **HAM** runs `relay rollback`, which
+   clears `slot_b_ok`, logs the event and reboots the device;
+6. `slotsel` boots slot A again (`last_boot_result=rollback:health_timeout`);
+7. `relay attest` on the device emits the attestation record; the host's
+   `relay attest --fleet` turns it into the fleet report (PASS).
+
+A run takes about 35 s. `demo/qnx-out/` is the record of a real run: the
+serial console log (`console.log`, with the `QNX relay-qnx-01 8.0.0 ... x86_64`
+banner), the push outputs, the device's attestation JSON and the fleet
+report. `RELAY_QNX_E2E=1 npx vitest run test/qnx-native` runs the same
+demo as a test.
+
+The C core and the TypeScript implementation below share every on-disk and
+on-the-wire format. `test/qnx-native/parity.test.ts` builds the C core with the
+host compiler (the same sources `qcc` builds) and checks, on every test run,
+that both produce byte-identical `slot.cfg` files, identical `relay verify` /
+`relay status` / `relay rollback` output, and that a C attestation record is
+accepted by the fleet report. `make -C qnx host-test` runs the C unit tests.
+
+How the QNX VM is built (`scripts/qnx/build_vm.sh`, no root needed):
+`make -C qnx qnx` (qcc), a per-build dev ed25519 signer key and signed
+payloads (`scripts/qnx/sign_payloads.sh`), and `mkqnximage` snippets that add
+the binaries, `ham`/`libham`, the signer's public key and `qnx/vm/relay_boot.sh`
+to the image. `scripts/qnx/run_vm.sh` boots it with QEMU user-mode networking
+(the guest's sshd forwarded to `127.0.0.1:2240`) instead of mkqnximage's
+bridged runner, which needs a root-configured host bridge.
+
+## Host development harness (S1-S10)
+
+Everything below is the host-side harness the project was developed with
+before the QNX port: the same design in TypeScript on Node, a 16-bit QEMU
+boot fixture standing in for the boot chain, and a simulated HAM on a fake
+clock. It runs anywhere without the QNX SDP and is what the 200+ host tests
+exercise.
 
 ## Boot baseline (S1)
 
@@ -22,13 +84,12 @@ slot in `BX`. **The slot is never a QEMU launcher argument** - the QEMU command
 line only names the disk.
 
 The slot image (`boot/target.c`) stands in for the QNX startup + `relayd` boot:
-it prints the QNX boot banner, the slot it was loaded as, and `relayd: ready`,
-then exits QEMU through the test-exit device.
+it prints a `boot fixture` banner, the slot it was loaded as, and
+`relayd: ready`, then exits QEMU through the test-exit device.
 
-**The QEMU guest is not QNX.** `boot/target.c` is a 16-bit freestanding fixture
-that prints a QNX-style banner; the QNX 8.0 SDP is not installed on this
-machine, so `target/qnx/aa.build` (the real SDP recipe for the same source)
-cannot be built here. `stage1.S` is a stand-in for the U-Boot selector, and
+**This QEMU guest is not QNX.** `boot/target.c` is a 16-bit freestanding
+fixture for fast host tests; the real QNX 8.0 target is the `qnx/` image
+described above. `stage1.S` is a stand-in for the U-Boot selector, and
 U-Boot itself is not executed on the QEMU path: `boot/uboot/boot.cmd` is
 exercised by a test interpreter of the U-Boot command subset it uses
 (`test/helpers/uboot-script.ts`). `mkimage` is not installed either, so
@@ -216,11 +277,12 @@ step fails at the venue, its recording is played instead and labeled as such
 in the artifact - a replay is never presented as a live step. `--capture`
 only ever saves a real capture: a failing step aborts the capture.
 
-**The limitations, stated up front** (they are in every artifact, see
-`DEMO_LIMITATIONS`):
+**The limitations of this host demo, stated up front** (they are in every
+artifact, see `DEMO_LIMITATIONS`; the QNX 8.0 demo above has none of the
+first and last):
 
-- the QEMU guest is **not QNX**: it is the 16-bit fixture in `boot/target.c`
-  that prints a QNX-style banner, and U-Boot is not executed on the QEMU path;
+- the QEMU guest is **not QNX**: it is the 16-bit fixture in `boot/target.c`,
+  and U-Boot is not executed on the QEMU path;
 - there is **one live QEMU device**, so the fleet attestation has exactly one
   live record; the bad-signature and incomplete-write records are replay
   captures labeled `source: replay` in both the Markdown and the JSON;

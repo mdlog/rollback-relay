@@ -1,0 +1,128 @@
+
+non UEFI or UEFI+CSM boot
+ACPI table not found (0x4746434d)
+System behaves poorly without PCID support.
+overriding mask for controller 2, vector_base 0
+---> Starting slogger2
+---> Starting PCI Services
+---> Starting fsevmgr
+# ---> Starting devb
+---> Mounting file systems
+Path=0 - Intel 82371SB
+ target=0 lun=0     Direct-Access(0) -          QEMU HARDDISK    Rev: 2.5+
+Path=1 - Intel 82371SB
+ target=0 lun=0            CD-ROM(5) - QEMU     QEMU DVD-ROM     Rev: 2.5+---> Mounting file systems
+
+---> Starting Networking
+---> Starting sshd
+---> Starting misc
+
+To exit QEMU, type <ctrl>a x
+
+[?7hrelayd: registered /dev/relay/update
+relayd: state ready
+relayd: ready
+slotsel: /data/relay/slot.cfg verified
+slot metadata: active_slot=A boot_count_a=3 boot_count_b=2 slot_b_ok=0 rollback_reason=health_timeout
+Booting slot A
+boot: slot=A boot_count_a=3 last_boot_result=rollback:health_timeout
+fwapp 1.0.0: firmware running from slot A
+fwapp: HAM supervises fwapp-A: 1 s heartbeat, 3 misses -> /system/bin/relay rollback --reason=health_timeout --reboot
+fwapp 1.0.0: heartbeat 1
+Process count:26
+Startup complete
+QNX relay-qnx-01 8.0.0 2026/10/30-09:10:05EDT x86pc x86_64
+fwapp 1.0.0: heartbeat 2
+fwapp 1.0.0: heartbeat 3
+relayd: state idle -> writing
+attestation mismatch
+  reason: bad-signature
+  detail: signature does not verify with key 30fc1375afb9f874
+relayd: state writing -> rejected
+state=rejected signature_status=FAIL bytes_written=0 (slot B not acked)
+relayd: state idle -> writing
+relayd: manifest verified (key 30fc1375afb9f874, sha256:ae55a892a1e814facb6c4e11bfae04e4b6ab9d1c63264d6a850a3b6e3957c147)
+fwapp 1.0.0: heartbeat 10
+relayd: state writing -> verifying
+relayd: post-write verification OK (sha256:ae55a892a1e814facb6c4e11bfae04e4b6ab9d1c63264d6a850a3b6e3957c147)
+relayd: state verifying -> ready
+state=ready signature_status=PASS bytes_written=13736 (slot B acked)
+
+# 
+non UEFI or UEFI+CSM boot
+ACPI table not found (0x4746434d)
+System behaves poorly without PCID support.
+overriding mask for controller 2, vector_base 0
+---> Starting slogger2
+---> Starting PCI Services
+---> Starting fsevmgr
+# ---> Starting devb
+---> Mounting file systems
+Path=0 - Intel 82371SB
+ target=0 lun=0     Direct-Access(0) -          QEMU HARDDISK    Rev: 2.5+
+Path=1 - Intel 82371SB
+ target=0 lun=0            CD-ROM(5) - QEMU     QEMU DVD-ROM     Rev: 2.5+
+---> Mounting file systems
+---> Starting Networking
+---> Starting sshd
+---> Starting misc
+
+To exit QEMU, type <ctrl>a x
+
+[?7hrelayd: registered /dev/relay/update
+relayd: state ready
+relayd: ready
+slotsel: /data/relay/slot.cfg verified
+slot metadata: active_slot=A boot_count_a=3 boot_count_b=2 slot_b_ok=1 rollback_reason=health_timeout
+Booting slot B
+boot: slot=B boot_count_b=3 last_boot_result=rollback:health_timeout
+fwapp 2.0.0-bad: firmware running from slot B
+fwapp: HAM supervises fwapp-B: 1 s heartbeat, 3 misses -> /system/bin/relay rollback --reason=health_timeout --reboot
+fwapp 2.0.0-bad: heartbeat 1
+Process count:26
+Startup complete
+QNX relay-qnx-01 8.0.0 2026/10/30-09:10:05EDT x86pc x86_64
+fwapp 2.0.0-bad: heartbeat 2
+fwapp 2.0.0-bad: heartbeat 3
+fwapp 2.0.0-bad: stopped sending heartbeats (simulated defect after 5 beats)
+rollback from_slot=B to_slot=A reason=health_timeout boot_count_at_failure=3 timestamp=2026-12-12T13:11:11Z
+slot_b_ok=0 next_boot=A
+relay rollback: rebooting (/system/bin/shutdown -S reboot)
+
+# 
+non UEFI or UEFI+CSM boot
+ACPI table not found (0x4746434d)
+System behaves poorly without PCID support.
+overriding mask for controller 2, vector_base 0
+---> Starting slogger2
+---> Starting PCI Services
+---> Starting fsevmgr
+# ---> Starting devb
+---> Mounting file systems
+Path=0 - Intel 82371SB
+ target=0 lun=0     Direct-Access(0) -          QEMU HARDDISK    Rev: 2.5+
+Path=1 - Intel 82371SB
+ target=0 lun=0            CD-ROM(5) - QEMU     QEMU DVD-ROM     Rev: 2.5+---> Mounting file systems
+
+---> Starting Networking
+---> Starting sshd
+---> Starting misc
+
+To exit QEMU, type <ctrl>a x
+
+[?7hrelayd: registered /dev/relay/update
+relayd: state ready
+relayd: ready
+slotsel: /data/relay/slot.cfg verified
+slot metadata: active_slot=A boot_count_a=3 boot_count_b=3 slot_b_ok=0 rollback_reason=health_timeout
+Booting slot A
+boot: slot=A boot_count_a=3 last_boot_result=rollback:health_timeout
+fwapp 1.0.0: firmware running from slot A
+fwapp: HAM supervises fwapp-A: 1 s heartbeat, 3 misses -> /system/bin/relay rollback --reason=health_timeout --reboot
+fwapp 1.0.0: heartbeat 1
+Process count:26
+Startup complete
+QNX relay-qnx-01 8.0.0 2026/10/30-09:10:05EDT x86pc x86_64
+fwapp 1.0.0: heartbeat 2
+fwapp 1.0.0: heartbeat 3
+fwapp 1.0.0: heartbeat 10

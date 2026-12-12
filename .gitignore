@@ -12,3 +12,7 @@ serial*.log
 # demo/fallbacks/ are checked in - they are saved captures, not output
 demo/out/
 demo/out-capture/
+# demo/qnx-out/ is checked in: the record of a real QNX 8.0 run
+# (scripts/qnx/demo_qnx.sh), including its serial console log
+!demo/qnx-out/*.log
+demo/qnx-out/build.log

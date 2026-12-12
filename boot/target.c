@@ -72,7 +72,8 @@ static void exit_qemu(u16 code) {
 static volatile u16 boot_slot = SLOT_A;
 
 void main(void) {
-    puts("\r\nQNX Neutrino 8.0.0  x86_64\r\n");
+    /* A fixture, not QNX: the real QNX 8.0 target is qnx/ (mkqnximage VM). */
+    puts("\r\nboot fixture (16-bit stand-in, not QNX)\r\n");
     slot_banner(boot_slot);
     puts("relayd: ready\r\n");
     exit_qemu(SLOT_MARKER);

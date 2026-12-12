@@ -1,0 +1,18 @@
+{
+  "device_id": "relay-qnx-01",
+  "active_slot": "A",
+  "candidate_slot": "B",
+  "manifest_hash": "sha256:ae55a892a1e814facb6c4e11bfae04e4b6ab9d1c63264d6a850a3b6e3957c147",
+  "signature_status": "PASS",
+  "boot_count": 3,
+  "last_rollback": {
+    "from_slot": "B",
+    "to_slot": "A",
+    "reason": "health_timeout",
+    "boot_count_at_failure": 3,
+    "timestamp": "2026-12-12T13:11:11Z"
+  },
+  "update_state": "ready",
+  "rolled_back_from": "B",
+  "source": "live"
+}
