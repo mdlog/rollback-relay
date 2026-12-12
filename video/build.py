@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Assembles the video: each beat's frames (out/clips.json, each held until the next one) become a
-30 fps 1920x1080 segment with that beat's narration; the segments are joined, the captions burned
+lossless 30 fps 1920x1080 segment with that beat's narration; the segments are joined, the captions burned
 in, and the mix brought to -16 LUFS. Refuses to emit anything over 3:00. Writes a contact sheet."""
 import json
 import pathlib
@@ -41,13 +41,13 @@ def concat_list(clip):
 
 def build_segment(clip, row):
     seg_s, d = clip["segmentS"], row["delayMs"]
-    out = SEG / f"{clip['id']}.mp4"
+    out = SEG / f"{clip['id']}.mkv"
     ff("-f", "concat", "-safe", "0", "-i", str(concat_list(clip)), "-i", str(OUT / "audio" / row["mp3"]),
        "-filter_complex",
        f"[0:v]scale=1920:1080:flags=lanczos:in_range=pc:out_range=tv,setsar=1,fps=30,trim=duration={seg_s},setpts=PTS-STARTPTS,format=yuv420p[v];"
        f"[1:a]aresample=48000,aformat=channel_layouts=stereo,adelay={d}|{d},apad,atrim=duration={seg_s}[a]",
-       "-map", "[v]", "-map", "[a]", "-c:v", "libx264", "-preset", "medium", "-crf", "17", "-pix_fmt", "yuv420p", "-r", "30",
-       "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2", "-t", f"{seg_s}", str(out))
+       "-map", "[v]", "-map", "[a]", "-c:v", "libx264", "-preset", "ultrafast", "-qp", "0", "-pix_fmt", "yuv420p", "-r", "30",
+       "-c:a", "pcm_s16le", "-ar", "48000", "-ac", "2", "-t", f"{seg_s}", str(out))
     print(f"  {clip['id']:12} {seg_s:6.2f}s -> {float(probe(out)):6.2f}s")
     return out
 
@@ -58,12 +58,15 @@ def main():
     clips = json.loads((OUT / "clips.json").read_text())
     parts = [build_segment(c, audio[c["id"]]) for c in clips]
     (SEG / "list.txt").write_text("".join(f"file '{p}'\n" for p in parts))
-    ff("-f", "concat", "-safe", "0", "-i", "list.txt", "-c", "copy", "concat.mp4", cwd=SEG)
+    ff("-f", "concat", "-safe", "0", "-i", "list.txt", "-c", "copy", "concat.mkv", cwd=SEG)
     shutil.copy(OUT / "captions.ass", SEG / "captions.ass")
     # ElevenLabs narration comes out near -22 LUFS; bring it to -16 LUFS for YouTube.
-    ff("-i", "concat.mp4", "-vf", "ass=captions.ass", "-af", "loudnorm=I=-16:TP=-1.5:LRA=11,aresample=48000",
-       "-c:v", "libx264", "-preset", "slow", "-crf", "18", "-pix_fmt", "yuv420p",
-       "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-movflags", "+faststart", str(FINAL), cwd=SEG)
+    # Segments are lossless, so this is the only lossy pass; stillimage suits held terminal frames.
+    ff("-i", "concat.mkv", "-vf", "ass=captions.ass", "-af", "loudnorm=I=-16:TP=-1.5:LRA=11,aresample=48000",
+       "-c:v", "libx264", "-preset", "slow", "-tune", "stillimage", "-crf", "20", "-pix_fmt", "yuv420p",
+       # A keyframe at most every 20 s (cuts still get one): a dense terminal keyframe costs ~190 KB.
+       "-x264-params", "keyint=600:min-keyint=30",
+       "-c:a", "aac", "-b:a", "96k", "-ar", "48000", "-movflags", "+faststart", str(FINAL), cwd=SEG)
     shutil.copy(OUT / "captions.srt", FINAL.with_suffix(".srt"))
     total = float(probe(FINAL))
     ff("-i", str(FINAL), "-vf", "fps=1/5,scale=480:-1,tile=6x6", "-frames:v", "1", str(OUT / "contact.png"))
